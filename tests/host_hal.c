@@ -102,6 +102,12 @@ void omni_hal_pulse_set(const omni_port_hw_t* hw, uint32_t width_ticks)
     units[hw->timer % UNITS].pulse_width = width_ticks;
 }
 
+void omni_hal_pulse_stop(const omni_port_hw_t* hw)
+{
+    units[hw->timer % UNITS].pulse_on = 0;
+    units[hw->timer % UNITS].pulse_width = 0;
+}
+
 int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inverted, omni_clock_t* clock)
 {
     unit_t* u = &units[hw->timer % UNITS];

@@ -180,7 +180,7 @@ typedef struct omni_port {
 } omni_port_t;
 
 /* Validate the configuration against the hardware and set the port up.  Outputs (actuator, source)
- * start here; listening starts at the first omni_port_poll().  OMNI_E_UNSUPPORTED when the role
+ * and a configured protocol's listening start here; detection starts at the first omni_port_poll().  OMNI_E_UNSUPPORTED when the role
  * cannot use the protocol or the wiring cannot carry it, OMNI_E_ARGUMENT for a bad configuration. */
 int omni_port_init(omni_port_t* p, const omni_port_hw_t* hw, const omni_port_config_t* cfg, uint32_t now_ms);
 void omni_port_stop(omni_port_t* p);

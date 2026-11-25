@@ -8,6 +8,15 @@ const omni_pulse_profile_t omni_pwm_profile = {800, 2200, 2100, 30000};
 const omni_pulse_profile_t omni_oneshot125_profile = {110, 270, 250, 30000};
 const omni_ppm_profile_t omni_ppm_profile = {700, 2300, 2700, 4};
 
+/* A phase as long as a PWM or OneShot125 pulse could be. */
+static bool pulse_like(const omni_pulse_profile_t* p, uint32_t ns)
+{
+    const uint32_t us = ns / 1000U;
+    return (us >= p->min_width && us <= p->max_width) ||
+           (us >= omni_pwm_profile.min_width && us <= omni_pwm_profile.max_width) ||
+           (us >= omni_oneshot125_profile.min_width && us <= omni_oneshot125_profile.max_width);
+}
+
 void omni_pulse_rx_reset(omni_pulse_rx_t* r, const omni_pulse_profile_t* profile, uint8_t active)
 {
     omni_zero(r, sizeof(*r));
@@ -31,9 +40,12 @@ bool omni_pulse_rx_edge(omni_pulse_rx_t* r, const omni_clock_t* c, const omni_ed
     r->have_edge = 1;
     r->edge = e->ticks;
     if (r->active == OMNI_ACTIVE_AUTO) {
-        /* The shorter phase is the pulse; settled once, from the first full cycle. */
+        /* The pulse is the phase with a pulse's width; when both have one (a fast frame rate),
+         * active high, as RC outputs are unless inverted.  Settled once, from a full cycle. */
         if (!r->high_ns || !r->low_ns) return false;
-        r->active = r->high_ns <= r->low_ns ? OMNI_ACTIVE_HIGH : OMNI_ACTIVE_LOW;
+        const bool high = pulse_like(r->profile, r->high_ns), low = pulse_like(r->profile, r->low_ns);
+        if (!high && !low) return false;
+        r->active = high ? OMNI_ACTIVE_HIGH : OMNI_ACTIVE_LOW;
     }
     if (e->level == r->active) {
         r->have_prev = r->have_lead;

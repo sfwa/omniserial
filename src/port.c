@@ -127,6 +127,12 @@ static bool uses_timer(const omni_port_t* p)
     return (p->caps & OMNI_CAN_CAPTURE) && (p->det.allowed & (OMNI_PROTOS_TIMER | OMNI_PROTOS_UART));
 }
 
+/* The capture clock the port asks for: fast enough for DShot and UART bit times if it may hear them. */
+static uint32_t capture_hz(const omni_port_t* p)
+{
+    return (p->det.allowed & (OMNI_PROTOS_DSHOT | OMNI_PROTOS_UART)) ? CAPTURE_FAST_HZ : CAPTURE_SLOW_HZ;
+}
+
 /* What the port needs its timer's counter to be: ports sharing a timer must agree. */
 static uint32_t timebase(const omni_port_t* p)
 {
@@ -134,7 +140,7 @@ static uint32_t timebase(const omni_port_t* p)
         if (OMNI_PROTO_BIT(p->cfg.protocol) & OMNI_PROTOS_DSHOT) return 0x20000000U | p->cfg.rate;
         return 0x10000000U | p->cfg.period_us;
     }
-    return 1;                   /* capture, at the HAL's capture clock */
+    return capture_hz(p);       /* capture */
 }
 
 omni_port_config_t omni_port_defaults(uint8_t role)
@@ -197,7 +203,7 @@ static void discard_rx(omni_port_t* p)
     p->edge_tail = p->edge_head;
 }
 
-static void listen_to(omni_port_t* p, uint8_t listen, uint8_t profile, uint32_t now_ms)
+static int listen_to(omni_port_t* p, uint8_t listen, uint8_t profile, uint32_t now_ms)
 {
     const omni_port_hw_t* hw = p->hw;
     if (p->listen == OMNI_LISTEN_UART && listen != OMNI_LISTEN_UART) omni_hal_uart_stop(hw);
@@ -214,13 +220,13 @@ static void listen_to(omni_port_t* p, uint8_t listen, uint8_t profile, uint32_t 
         r = omni_hal_uart_start(hw, &c);
         if (r == OMNI_OK) p->status.baud = c.baud;
     } else if (listen == OMNI_LISTEN_EDGES) {
-        const uint32_t fast = OMNI_PROTOS_DSHOT | OMNI_PROTOS_UART;
-        r = omni_hal_capture_start(hw, (p->det.allowed & fast) ? CAPTURE_FAST_HZ : CAPTURE_SLOW_HZ, &p->clock);
+        r = omni_hal_capture_start(hw, capture_hz(p), &p->clock);
     }
     if (r != OMNI_OK) {
         p->listen = OMNI_LISTEN_NONE;
         hal_error(p, r, now_ms);
     }
+    return r;
 }
 
 static bool tx_busy(const omni_port_t* p)
@@ -231,6 +237,7 @@ static bool tx_busy(const omni_port_t* p)
 static int send_bytes(omni_port_t* p, const uint8_t* data, uint16_t n)
 {
     if (p->cfg.role == OMNI_ROLE_OBSERVER || p->listen != OMNI_LISTEN_UART) return OMNI_E_STATE;
+    if (n == 0U) return OMNI_E_ARGUMENT;
     if (n > sizeof(p->tx)) return OMNI_E_SPACE;
     if (tx_busy(p)) return OMNI_E_BUSY;
     if (data != p->tx) omni_copy(p->tx, data, n);
@@ -327,6 +334,7 @@ static void srxl2_packet(omni_port_t* p, const uint8_t* pkt, uint8_t n, uint32_t
 
 static void frame(omni_port_t* p, omni_frame_t* f, uint32_t now_ms)
 {
+    p->status.protocol = f->protocol;      /* events from this frame carry its protocol */
     link_up(p, now_ms);
     if (f->kind == OMNI_FRAME_CHANNELS || f->kind == OMNI_FRAME_PULSE) merge(p, &f->ch, now_ms);
     switch (f->protocol) {
@@ -418,6 +426,21 @@ static void dshot_reply(omni_port_t* p, uint32_t now_ms)
 
 /* ---- Set-up -------------------------------------------------------------------------------- */
 
+/* The protocols a detecting port can actually use: built, allowed for its role, reachable with its
+ * hardware (a capture timer, a USART that can take the polarity, a TX pin to answer polls on). */
+static uint32_t detectable(const omni_port_hw_t* hw, const omni_port_config_t* c, uint8_t caps)
+{
+    uint32_t m = c->allowed & role_detects(c->role) & built();
+    if (!(caps & OMNI_CAN_CAPTURE)) m &= ~OMNI_PROTOS_TIMER;
+    uint32_t wired = 0;
+    for (uint8_t q = 0; q < OMNI_UART_PROFILES; q++) {
+        if (profile_wired(caps, q)) wired |= omni_uart_profile_protocols(q);
+    }
+    m &= ~(OMNI_PROTOS_UART & ~wired);
+    if (c->role == OMNI_ROLE_SENSOR && hw->tx_pin == OMNI_NO_PIN) m &= ~OMNI_PROTO_BIT(OMNI_PROTO_IBUS_TELEM);
+    return m;
+}
+
 static int check(const omni_port_hw_t* hw, const omni_port_config_t* c, uint8_t caps)
 {
     if (c->role < OMNI_ROLE_RC_INPUT || c->role > OMNI_ROLE_SOURCE) return OMNI_E_ARGUMENT;
@@ -426,7 +449,7 @@ static int check(const omni_port_hw_t* hw, const omni_port_config_t* c, uint8_t 
         if ((c->allowed & OMNI_PROTO_BIT(OMNI_PROTO_SRXL2)) && c->srxl2_policy == OMNI_SRXL2_DEVICE &&
             hw->tx_pin == OMNI_NO_PIN)
             return OMNI_E_UNSUPPORTED;
-        return (c->allowed & role_detects(c->role) & built()) ? OMNI_OK : OMNI_E_UNSUPPORTED;
+        return detectable(hw, c, caps) ? OMNI_OK : OMNI_E_UNSUPPORTED;
     }
     if (c->protocol >= OMNI_PROTO_COUNT || !(OMNI_PROTO_BIT(c->protocol) & role_protocols(c->role) & built()))
         return OMNI_E_UNSUPPORTED;
@@ -487,11 +510,7 @@ int omni_port_init(omni_port_t* p, const omni_port_hw_t* hw, const omni_port_con
     if (cfg->protocol != OMNI_PROTO_NONE) {
         omni_detect_fixed(&p->det, cfg->protocol, profile_of(cfg), p->caps, now_ms);
     } else {
-        uint32_t allowed = cfg->allowed & role_detects(cfg->role) & built();
-        if (!(p->caps & OMNI_CAN_CAPTURE)) allowed &= ~OMNI_PROTOS_TIMER;
-        if (!(p->caps & OMNI_CAN_UART)) allowed &= ~OMNI_PROTOS_UART;
-        if (allowed == 0U) return OMNI_E_UNSUPPORTED;
-        omni_detect_start(&p->det, allowed, p->caps, now_ms);
+        omni_detect_start(&p->det, detectable(hw, &p->cfg, p->caps), p->caps, now_ms);
     }
     p->status.detection = p->last_state = p->det.state;
     p->status.protocol = p->last_protocol = p->det.protocol;
@@ -500,6 +519,13 @@ int omni_port_init(omni_port_t* p, const omni_port_hw_t* hw, const omni_port_con
         const int o = start_output(p);
         if (o != OMNI_OK) return o;
         p->output = 1;
+    } else if (cfg->protocol != OMNI_PROTO_NONE) {
+        /* A configured protocol listens (and a source can send) from here. */
+        uint8_t listen, profile;
+        if (omni_detect_poll(&p->det, now_ms, &listen, &profile)) {
+            const int l = listen_to(p, listen, profile, now_ms);
+            if (l != OMNI_OK && cfg->role == OMNI_ROLE_SOURCE) return l;
+        }
     }
 #if OMNI_SRXL2
     if (cfg->protocol == OMNI_PROTO_SRXL2 && srxl2_may_join(p)) {
@@ -514,13 +540,13 @@ int omni_port_init(omni_port_t* p, const omni_port_hw_t* hw, const omni_port_con
 void omni_port_stop(omni_port_t* p)
 {
     if (!p->started) return;
-    listen_to(p, OMNI_LISTEN_NONE, 0, 0);
+    (void)listen_to(p, OMNI_LISTEN_NONE, 0, 0);
     if (p->output) {
 #if OMNI_DSHOT
         if (OMNI_PROTO_BIT(p->cfg.protocol) & OMNI_PROTOS_DSHOT) omni_hal_waveform_stop(p->hw);
 #endif
 #if OMNI_PULSE
-        if (!(OMNI_PROTO_BIT(p->cfg.protocol) & OMNI_PROTOS_DSHOT)) omni_hal_pulse_set(p->hw, 0);
+        if (!(OMNI_PROTO_BIT(p->cfg.protocol) & OMNI_PROTOS_DSHOT)) omni_hal_pulse_stop(p->hw);
 #endif
     }
     p->output = 0;
@@ -539,7 +565,7 @@ void omni_port_redetect(omni_port_t* p, uint32_t now_ms)
     p->srxl2_on = 0;
     if (p->cfg.protocol == OMNI_PROTO_SRXL2 && srxl2_may_join(p)) srxl2_start(p, false, now_ms);
 #endif
-    listen_to(p, OMNI_LISTEN_NONE, 0, now_ms);
+    (void)listen_to(p, OMNI_LISTEN_NONE, 0, now_ms);
     omni_zero(&p->ch, sizeof(p->ch));
     p->status.link = OMNI_LINK_NONE;
 }
@@ -643,7 +669,7 @@ void omni_port_poll(omni_port_t* p, uint32_t now_ms)
     edges(p, now_ms);
     if (!tx_busy(p) && p->pending_profile != 0xFFU) {
         p->det.profile = p->pending_profile;
-        listen_to(p, OMNI_LISTEN_UART, p->pending_profile, now_ms);
+        (void)listen_to(p, OMNI_LISTEN_UART, p->pending_profile, now_ms);
         p->pending_profile = 0xFF;
     }
 #if OMNI_SRXL2
@@ -661,7 +687,7 @@ void omni_port_poll(omni_port_t* p, uint32_t now_ms)
     }
     if (p->cfg.role != OMNI_ROLE_ACTUATOR) {
         uint8_t listen, profile;
-        if (omni_detect_poll(&p->det, now_ms, &listen, &profile)) listen_to(p, listen, profile, now_ms);
+        if (omni_detect_poll(&p->det, now_ms, &listen, &profile)) (void)listen_to(p, listen, profile, now_ms);
     }
     p->status.detection = p->det.state;
     p->status.protocol = p->det.protocol;

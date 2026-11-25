@@ -63,6 +63,9 @@
  * void omni_hal_pulse_set(const omni_port_hw_t* hw, uint32_t width_ticks);
  *     The width of the next period's pulse (taking effect at the next period, never mid-pulse).
  *
+ * void omni_hal_pulse_stop(const omni_port_hw_t* hw);
+ *     Stop the output and release the timer channel and pin.
+ *
  * int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inverted, omni_clock_t* clock);
  *     Prepare hw->timer_pin for DShot-style frames: one timer period per bit of bit_ns, each
  *     period's high time taken from a list of compare values (DMA, normally).  inverted: idle high,
@@ -131,6 +134,9 @@ int omni_hal_pulse_start(const omni_port_hw_t* hw, uint32_t period_ns, bool acti
 #endif
 #ifndef omni_hal_pulse_set
 void omni_hal_pulse_set(const omni_port_hw_t* hw, uint32_t width_ticks);
+#endif
+#ifndef omni_hal_pulse_stop
+void omni_hal_pulse_stop(const omni_port_hw_t* hw);
 #endif
 #ifndef omni_hal_waveform_start
 int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inverted, omni_clock_t* clock);

@@ -13,7 +13,7 @@ implements: as register writes on bare metal, or as calls into an RTOS's drivers
 implementation for STM32F0, F3, F4 and H7 (the families [µBL](https://github.com/thiemar/mubl)
 supports) is in `ports/stm32`, with the TBS Lucid H7 (STM32H743VIH6) as the first board.
 
-Status: everything above the hardware contract is tested on a host simulation (61 tests: codecs
+Status: everything above the hardware contract is tested on a host simulation (66 tests: codecs
 against independent encoders, ports end to end on a simulated wire including detection, SRXL2
 against Spektrum's reference device code, and build variants).  The STM32 HAL and the Lucid H7
 example build for every board and the HAL's register definitions are checked against ST's CMSIS
@@ -76,7 +76,7 @@ Simulated time to identify (ms), with a capture timer and without:
 
 | SBUS | Fast SBUS | CRSF 420k | iBUS | DSM | PWM 50 Hz | PPM | DShot600 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 71 / 113 | 36 | 21 / 133 | 36 / 22 | 78 | 122 | 113 | 7 |
+| 71 / 113 | 36 | 21 / 133 | 36 / 22 | 78 | 142 | 113 | 7 |
 
 ## Using it
 
@@ -118,7 +118,7 @@ defines each function as a macro, a static inline function or an extern function
 | `omni_hal_uart_start(hw, cfg)` / `_stop` | baud, parity, stop bits, inversion, half duplex; RX bytes and idle to the port |
 | `omni_hal_uart_send(hw, data, n)` | queue bytes; `omni_port_tx_done()` when the line is free again |
 | `omni_hal_capture_start(hw, min_hz, clock)` / `_stop` | timestamp both edges at `min_hz` or faster; edges to the port |
-| `omni_hal_pulse_start(hw, period_ns, active_low, clock)`, `omni_hal_pulse_set(hw, ticks)` | PWM output |
+| `omni_hal_pulse_start(hw, period_ns, active_low, clock)`, `omni_hal_pulse_set(hw, ticks)`, `_stop` | PWM output |
 | `omni_hal_waveform_start(hw, bit_ns, inverted, clock)`, `_send(hw, compare, n, then_capture)`, `_stop` | DShot: one compare value per bit, then optionally capture the reply |
 
 A port's `omni_port_hw_t` names its resources (USART, timer and channel, DMA route, RX, TX and
@@ -181,7 +181,7 @@ The code follows µBL's conventions: C11, freestanding, `-Wall -Wextra -Wshadow 
 
 ## Size
 
-Arm GCC, `-Os`, Thumb, all protocols: 18.5 KB (F3) to 20.1 KB (H7) of flash for the library and
+Arm GCC, `-Os`, Thumb, all protocols: 18.8 KB (F3) to 20.4 KB (H7) of flash for the library and
 the HAL; 2.8 KB of RAM per port with the default rings.
 
 ## Limitations

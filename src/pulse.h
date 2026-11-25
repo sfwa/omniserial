@@ -31,7 +31,7 @@ typedef struct {
 
 typedef struct {
     const omni_pulse_profile_t* profile;
-    uint8_t active;            /* OMNI_ACTIVE_*; AUTO settles on the shorter phase */
+    uint8_t active;            /* OMNI_ACTIVE_*; AUTO settles on the phase with a pulse's width */
     uint8_t have_edge, have_lead, have_prev;
     uint32_t edge, lead, prev_lead;    /* ticks */
     uint32_t high_ns, low_ns;  /* last phase durations, for AUTO */

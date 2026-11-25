@@ -438,6 +438,11 @@ void omni_hal_pulse_set(const omni_port_hw_t* hw, uint32_t width_ticks)
     R(t->base, TIM_CCR1 + 4U * (hw->channel - 1U)) = width_ticks;   /* preloaded: the next period */
 }
 
+void omni_hal_pulse_stop(const omni_port_hw_t* hw)
+{
+    timer_release(hw);
+}
+
 /* ---- Waveforms (DShot) by DMA: H7 ---------------------------------------------------------- */
 
 #if OMNI_FAMILY == OMNI_FAMILY_H7

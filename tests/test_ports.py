@@ -234,11 +234,45 @@ class Detection(unittest.TestCase):
         self.assertEqual(p.status()['detection'], omni.IDENTIFIED)
 
     def test_hal_refusal_is_reported(self):
+        omni.lib().host_refuse(6, omni.E_UNSUPPORTED)
         p = self.rc_input(protocol=omni.SBUS)
-        p.L.host_refuse(p.usart, omni.E_UNSUPPORTED)
-        p.poll(1)
         evs = p.events()
         self.assertIn((omni.EV_HAL_ERROR, omni.E_UNSUPPORTED), [(e[0], e[3]) for e in evs])
+
+    def test_configured_dsm_resolves_its_format(self):
+        p = self.rc_input(protocol=omni.DSM)
+        line = Line(p, baud=115200, **PLAIN)
+        fr = [omni.dsm_frame([(i, 1024) for i in range(7)]), omni.dsm_frame([(i, 1024) for i in range(7, 12)])]
+        for k, t in enumerate(range(0, 300, 11)):
+            line.send(t * 1000000, fr[k % 2])
+        evs = run_line(p, line, 300)
+        self.assertIn(omni.EV_CHANNELS, ev_types(evs))
+        self.assertEqual(p.status()['link'], omni.LINK_UP)
+        present, values, meta = p.channels()
+        self.assertEqual(present, (1 << 12) - 1)
+
+    def test_first_events_carry_the_detected_protocol(self):
+        p = self.rc_input()
+        line = Line(p, baud=420000, **PLAIN)
+        for t in range(0, 500, 4):
+            line.send(t * 1000000 + 300000, omni.crsf_channels([992] * 16))
+        evs = run_line(p, line, 500)
+        first = [e for e in evs if e[0] in (omni.EV_LINK, omni.EV_CHANNELS)][:2]
+        self.assertEqual([e[1] for e in first], [omni.CRSF, omni.CRSF])
+
+    def test_pulse_longer_than_its_gap(self):
+        """Active high, though the pulse is the longer phase: 1.5 ms in a 2.5 ms PWM period, and
+        200 us in a 250 us OneShot125 period."""
+        for width, period, proto in ((1500, 2500, omni.PWM), (200, 250, omni.ONESHOT125)):
+            omni.reset()
+            p = self.rc_input()
+            line = Line(p)
+            line.edges([e for k in range(2000) for e in [(k * period * 1000 + 5000, 1),
+                                                          (k * period * 1000 + 5000 + width * 1000, 0)]])
+            run_line(p, line, 400)
+            s = p.status()
+            self.assertEqual((s['protocol'], s['detection']), (proto, omni.IDENTIFIED), width)
+            self.assertEqual(p.channels()[1][0], width * 10, width)
 
 
 class Srxl2(unittest.TestCase):
@@ -493,6 +527,13 @@ class Resources(unittest.TestCase):
         Port(0, usart=1, timer=0, rx_pin=pin('A', 10, 7), tx_pin=pin('A', 9, 7))
         Port(1, usart=0, timer=1, channel=3, role=omni.ROLE_ACTUATOR, protocol=omni.PWM, timer_pin=pin('A', 10, 1))
         self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.E_CONFLICT)
+        # Two detecting ports on one timer: pulse protocols alone capture slower than UART or DShot.
+        Port(0)
+        Port(1, usart=0, timer=3, channel=3, allowed=1 << omni.PWM, timer_pin=pin('B', 0, 2))
+        self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.E_CONFLICT)
+        Port(1, usart=0, timer=3, channel=3, role=omni.ROLE_CONSUMER, allowed=(1 << omni.PWM) | (1 << omni.DSHOT),
+             timer_pin=pin('B', 0, 2))
+        self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.OK)
 
     def test_wiring_checks(self):
         # SBUS needs an inverting USART or an inverter; iBUS sensor replies need a TX pin.
@@ -500,6 +541,22 @@ class Resources(unittest.TestCase):
         self.assertEqual(Port(usart=0, protocol=omni.SBUS).result, omni.E_UNSUPPORTED)
         self.assertEqual(Port(timer=0, protocol=omni.PWM).result, omni.E_UNSUPPORTED)
         self.assertEqual(Port(role=omni.ROLE_RC_INPUT, protocol=omni.DSHOT).result, omni.E_UNSUPPORTED)
+        # The same when detecting: a sensor that could only be an iBUS sensor, with nothing to reply on.
+        self.assertEqual(Port(tx_pin=0, role=omni.ROLE_SENSOR, allowed=1 << omni.IBUS_TELEM).result,
+                         omni.E_UNSUPPORTED)
+
+    def test_source_sends_from_init(self):
+        p = Port(role=omni.ROLE_SOURCE, protocol=omni.SBUS)
+        self.assertEqual(p.result, omni.OK)
+        self.assertEqual(p.L.t_send(0, b'', 0), omni.E_ARGUMENT)
+        self.assertEqual(p.L.t_send(0, b'abc', 3), omni.OK)
+        self.assertEqual(p.take_tx(), b'abc')
+
+    def test_stop_releases_pwm(self):
+        p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.PWM)
+        self.assertEqual(p.timer_state()['pulse_on'], 1)
+        p.L.t_stop(0)
+        self.assertEqual(p.timer_state()['pulse_on'], 0)
 
 
 class Events(unittest.TestCase):

@@ -270,7 +270,8 @@ bool omni_detect_byte(omni_detect_t* d, uint8_t byte, uint8_t flags, uint32_t no
     if ((carried & OMNI_PROTO_BIT(OMNI_PROTO_DSM)) && active(d, OMNI_PROTO_DSM)) {
         omni_dsm_frame_t f;
         if (omni_dsm_parse(&d->dsm, byte, flags, &f)) {
-            const uint8_t res = d->locked ? d->dsm_res.resolution : omni_dsm_resolve(&d->dsm_res, &f);
+            /* Resolved once, configured or detected; a configured port resolves from its first frames. */
+            const uint8_t res = d->dsm_res.resolution ? d->dsm_res.resolution : omni_dsm_resolve(&d->dsm_res, &f);
             if (!d->locked) d->pending |= OMNI_PROTO_BIT(OMNI_PROTO_DSM);
             if (res && !done && omni_dsm_channels(&f, res, &out->ch) == OMNI_OK) {
                 frame_checks(out, OMNI_FRAME_CHANNELS, OMNI_PROTO_DSM, OMNI_CHECK_FRAMING | OMNI_CHECK_TIMING);
@@ -377,15 +378,19 @@ bool omni_detect_edge(omni_detect_t* d, const omni_clock_t* c, const omni_edge_t
                 p = OMNI_PROTO_ONESHOT125;
                 prof = &omni_oneshot125_profile;
             }
+            if (!p || !active(d, p)) d->pulse_prev_ok = 0;
             if (p && active(d, p)) {
                 pl.width_ok = 1;
                 pl.period_ok = pl.period_ns >= prof->min_period * 1000U && pl.period_ns <= prof->max_period * 1000U;
-                /* The first pulse has no period; later ones must have a plausible one. */
-                if (pl.period_ok || pl.period_ns == 0U) {
-                    if (pl.period_ok) credit(d, p);
+                /* The first pulse has no period; later ones must have a plausible one twice running
+                 * (in PPM-sum only the pulse after the sync gap has a PWM-like period). */
+                const bool steady = pl.period_ok && d->pulse_prev_ok;
+                d->pulse_prev_ok = pl.period_ok;
+                if (steady || pl.period_ns == 0U) {
+                    if (steady) credit(d, p);
                     d->pulse_inverted = d->pulse.active == OMNI_ACTIVE_LOW;
                     frame_checks(out, OMNI_FRAME_PULSE, p, OMNI_CHECK_TIMING);
-                    out->passed = pl.period_ok ? OMNI_CHECK_TIMING : 0U;
+                    out->passed = steady ? OMNI_CHECK_TIMING : 0U;
                     out->u.pulse = pl;
                     omni_zero(&out->ch, sizeof(out->ch));
                     out->ch.value[0] = (uint16_t)((pl.width_ns + 50U) / 100U);

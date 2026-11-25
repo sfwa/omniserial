@@ -104,6 +104,7 @@ typedef struct {
     uint16_t dshot_rate;
     uint8_t pulse_kind;        /* OMNI_PROTO_PWM or ONESHOT125 once seen */
     uint8_t pulse_inverted;
+    uint8_t pulse_prev_ok;     /* the last pulse had a plausible period */
     uint32_t since;            /* ms: current listening mode started */
     uint32_t pending;          /* header-less frames waiting for the gap that shows they were whole */
     uint16_t evidence[OMNI_PROTO_COUNT];
