@@ -1,0 +1,272 @@
+/*
+ * Flat entry points for tests/omni.py (ctypes): ports by index, events and status as integers.
+ */
+#include "port.h"
+
+#include <string.h>
+
+#define PORTS 4
+
+static omni_port_t ports[PORTS];
+static omni_port_hw_t hws[PORTS];
+
+size_t t_sizeof_port(void) { return sizeof(omni_port_t); }
+
+int t_init(int i, const uint32_t hw[8], const uint32_t cfg[12], uint32_t now)
+{
+    omni_port_hw_t* h = &hws[i];
+    memset(h, 0, sizeof *h);
+    h->usart = (uint8_t)hw[0];
+    h->timer = (uint8_t)hw[1];
+    h->channel = (uint8_t)hw[2];
+    h->dma = (uint8_t)hw[3];
+    h->rx_pin = (uint16_t)hw[4];
+    h->tx_pin = (uint16_t)hw[5];
+    h->timer_pin = (uint16_t)hw[6];
+    h->flags = (uint8_t)hw[7];
+    omni_port_config_t c = omni_port_defaults((uint8_t)cfg[0]);
+    c.protocol = (uint8_t)cfg[1];
+    if (cfg[2] != 0xFFFFFFFFU) c.allowed = cfg[2];
+    c.variant = (uint8_t)cfg[3];
+    c.ibus_variant = (uint8_t)cfg[4];
+    c.rate = (uint16_t)cfg[5];
+    c.period_us = cfg[6];
+    c.srxl2_policy = (uint8_t)cfg[7];
+    c.srxl2_id = (uint8_t)cfg[8];
+    c.srxl2_uid = cfg[9];
+    if (cfg[10]) c.link_timeout_ms = (uint16_t)cfg[10];
+    c.redetect = (uint8_t)cfg[11];
+    return omni_port_init(&ports[i], h, &c, now);
+}
+
+int t_check(int n, uint32_t* culprit)
+{
+    omni_port_t* list[PORTS];
+    for (int i = 0; i < n; i++) list[i] = &ports[i];
+    unsigned c = 0;
+    const int r = omni_ports_check(list, (unsigned)n, &c);
+    *culprit = c;
+    return r;
+}
+
+void t_rx(int i, const uint8_t* data, int n, uint8_t first_flags)
+{
+    for (int k = 0; k < n; k++) omni_port_rx_byte(&ports[i], data[k], k == 0 ? first_flags : 0U);
+}
+
+void t_edge(int i, uint32_t ticks, uint8_t level, uint8_t flags) { omni_port_rx_edge(&ports[i], ticks, level, flags); }
+void t_tx_done(int i) { omni_port_tx_done(&ports[i]); }
+void t_poll(int i, uint32_t now) { omni_port_poll(&ports[i], now); }
+void t_stop(int i) { omni_port_stop(&ports[i]); }
+void t_redetect(int i, uint32_t now) { omni_port_redetect(&ports[i], now); }
+
+/* type, protocol, time, then up to 6 values by type */
+int t_event(int i, int32_t out[9])
+{
+    omni_event_t e;
+    if (!omni_port_event(&ports[i], &e)) return 0;
+    memset(out, 0, 9 * sizeof(int32_t));
+    out[0] = e.type;
+    out[1] = e.protocol;
+    out[2] = (int32_t)e.time_ms;
+    int32_t* v = &out[3];
+    switch (e.type) {
+    case OMNI_EV_DETECTION:
+        v[0] = e.u.detection.state;
+        v[1] = e.u.detection.protocol;
+        break;
+    case OMNI_EV_LINK:
+        v[0] = e.u.link;
+        break;
+    case OMNI_EV_CRSF_LINK:
+        v[0] = e.u.crsf_link.up_rssi1;
+        v[1] = e.u.crsf_link.up_lq;
+        v[2] = e.u.crsf_link.up_snr;
+        v[3] = e.u.crsf_link.rf_mode;
+        v[4] = e.u.crsf_link.down_lq;
+        break;
+    case OMNI_EV_CRSF_BATTERY:
+        v[0] = e.u.crsf_battery.voltage;
+        v[1] = e.u.crsf_battery.current;
+        v[2] = (int32_t)e.u.crsf_battery.used;
+        v[3] = e.u.crsf_battery.remaining;
+        break;
+    case OMNI_EV_CRSF_OTHER:
+        v[0] = e.u.crsf_type;
+        break;
+    case OMNI_EV_ESC_TELEM:
+        v[0] = e.u.esc.temperature;
+        v[1] = e.u.esc.voltage;
+        v[2] = e.u.esc.current;
+        v[3] = e.u.esc.consumption;
+        v[4] = e.u.esc.erpm;
+        v[5] = e.u.esc.source;
+        break;
+    case OMNI_EV_DSHOT:
+        v[0] = e.u.dshot.cmd.value;
+        v[1] = e.u.dshot.cmd.telemetry;
+        v[2] = e.u.dshot.rate;
+        v[3] = e.u.dshot.inverted;
+        v[4] = e.u.dshot.cmd.kind;
+        break;
+    case OMNI_EV_DSHOT_TELEM:
+        v[0] = e.u.dshot_telem.type;
+        v[1] = e.u.dshot_telem.value;
+        break;
+    case OMNI_EV_EDT:
+        v[0] = e.u.edt.state;
+        v[1] = e.u.edt.version;
+        break;
+    case OMNI_EV_PULSE:
+        v[0] = (int32_t)e.u.pulse.width_ns;
+        v[1] = (int32_t)e.u.pulse.period_ns;
+        break;
+    case OMNI_EV_SRXL2:
+        v[0] = e.u.srxl2.master;
+        v[1] = (int32_t)e.u.srxl2.baud;
+        break;
+    case OMNI_EV_HAL_ERROR:
+        v[0] = e.u.result;
+        break;
+    case OMNI_EV_OVERRUN:
+        v[0] = (int32_t)e.u.lost;
+        break;
+    default:
+        break;
+    }
+    return 1;
+}
+
+/* detection, protocol, link, failsafe, frame_lost, baud, dshot_rate, frames, rx_overruns, edge_overruns */
+void t_status(int i, uint32_t out[10])
+{
+    const omni_port_status_t* s = omni_port_status(&ports[i]);
+    out[0] = s->detection;
+    out[1] = s->protocol;
+    out[2] = s->link;
+    out[3] = s->failsafe;
+    out[4] = s->frame_lost;
+    out[5] = s->baud;
+    out[6] = s->dshot_rate;
+    out[7] = s->frames;
+    out[8] = s->rx_overruns;
+    out[9] = s->edge_overruns;
+}
+
+/* values[32]; meta: encoding, count, failsafe, frame_lost, digital mask, seq; returns present */
+uint32_t t_channels(int i, uint16_t values[32], uint32_t meta[6])
+{
+    omni_channels_t ch;
+    uint32_t seq;
+    omni_port_channels(&ports[i], &ch, &seq);
+    memset(values, 0, 32 * sizeof(uint16_t));
+    memcpy(values, ch.value, sizeof ch.value);
+    meta[0] = ch.encoding;
+    meta[1] = ch.count;
+    meta[2] = ch.failsafe;
+    meta[3] = ch.frame_lost;
+    meta[4] = ch.digital;
+    meta[5] = seq;
+    return ch.present;
+}
+
+uint32_t t_age(int i, uint8_t slot, uint32_t now) { return omni_port_channel_age(&ports[i], slot, now); }
+int t_pulse(int i, uint32_t ns) { return omni_port_pulse(&ports[i], ns); }
+int t_dshot(int i, uint16_t value, int telemetry, uint32_t now) { return omni_port_dshot(&ports[i], value, telemetry != 0, now); }
+int t_send_channels(int i, const uint16_t* v, uint8_t n, uint8_t flags) { return omni_port_send_channels(&ports[i], v, n, flags); }
+int t_send(int i, const uint8_t* d, uint16_t n) { return omni_port_send(&ports[i], d, n); }
+void t_srxl2_telemetry(int i, const uint8_t d[16]) { omni_port_srxl2_telemetry(&ports[i], d); }
+void t_esc_requested(int i, uint8_t esc, uint32_t now) { omni_port_esc_requested(&ports[i], esc, now); }
+
+void t_ibus_sensor(int i, uint8_t index, uint8_t type, uint8_t size, uint32_t value)
+{
+    omni_ibus_sensors_t* s = omni_port_ibus_sensors(&ports[i]);
+    s->sensors[index].type = type;
+    s->sensors[index].size = size;
+    s->sensors[index].value = value;
+    if (index + 1U > s->count) s->count = (uint8_t)(index + 1U);
+}
+
+/* ---- Codecs -------------------------------------------------------------------------------- */
+
+int t_sbus_decode(const uint8_t* frame, uint16_t values[18], uint32_t meta[4])
+{
+    omni_sbus_frame_t f;
+    const int r = omni_sbus_decode(frame, &f);
+    memcpy(values, f.ch.value, 18 * sizeof(uint16_t));
+    meta[0] = f.ch.failsafe;
+    meta[1] = f.ch.frame_lost;
+    meta[2] = f.footer;
+    meta[3] = f.sbus2;
+    return r;
+}
+
+int t_dsm_channels(const uint8_t frame[16], uint8_t resolution, uint16_t values[32], uint32_t* present)
+{
+    omni_dsm_frame_t f;
+    omni_channels_t ch;
+    omni_dsm_split(frame, &f);
+    const int r = omni_dsm_channels(&f, resolution, &ch);
+    memcpy(values, ch.value, 32 * sizeof(uint16_t));
+    *present = ch.present;
+    return r;
+}
+
+int t_ibus_rc_decode(const uint8_t frame[32], uint8_t variant, uint16_t values[32], uint32_t* present)
+{
+    omni_channels_t ch;
+    const int r = omni_ibus_rc_decode(frame, variant, &ch);
+    memcpy(values, ch.value, 32 * sizeof(uint16_t));
+    *present = ch.present;
+    return r;
+}
+
+int t_dshot_unpack(uint16_t frame, int bidir, uint32_t out[3])
+{
+    omni_dshot_cmd_t c;
+    const int r = omni_dshot_unpack(frame, bidir != 0, &c);
+    out[0] = c.value;
+    out[1] = c.telemetry;
+    out[2] = c.kind;
+    return r;
+}
+
+int t_dshot_reply_edges(const uint32_t* ticks, const uint8_t* levels, int n, uint32_t hz, uint32_t bit_ticks,
+                        uint16_t* value)
+{
+    omni_edge_t e[32];
+    const omni_clock_t c = {hz, 1, 32};
+    for (int k = 0; k < n && k < 32; k++) {
+        e[k].ticks = ticks[k];
+        e[k].level = levels[k];
+        e[k].flags = 0;
+    }
+    return omni_dshot_reply_decode(e, (unsigned)n, &c, bit_ticks, value);
+}
+
+/* Edges into a bare DShot receiver: returns frames decoded; out: frame, rate, inverted, checksum_ok. */
+int t_dshot_rx(const uint32_t* ticks, const uint8_t* levels, int n, uint32_t hz, uint32_t* out, int max)
+{
+    omni_dshot_rx_t r;
+    const omni_clock_t c = {hz, 1, 32};
+    omni_dshot_rx_reset(&r);
+    int frames = 0;
+    for (int k = 0; k <= n && frames < max; k++) {
+        omni_dshot_rx_frame_t f;
+        bool got;
+        if (k < n) {
+            const omni_edge_t e = {ticks[k], levels[k], 0};
+            got = omni_dshot_rx_edge(&r, &c, &e, &f);
+        } else {
+            got = omni_dshot_rx_idle(&r, &c, &f);
+        }
+        if (got) {
+            out[4 * frames + 0] = f.frame;
+            out[4 * frames + 1] = f.rate;
+            out[4 * frames + 2] = f.inverted;
+            out[4 * frames + 3] = f.checksum_ok;
+            frames++;
+        }
+    }
+    return frames;
+}
