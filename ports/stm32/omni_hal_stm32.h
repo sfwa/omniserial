@@ -26,7 +26,10 @@
  * omni_port_hw_t's user field points to its omni_port_t.
  *
  * Interrupt work: a received byte, a captured edge, a sent byte, each is one interrupt.  At 420000
- * baud that is 42000 a second per port; DShot capture is an interrupt per edge.
+ * baud that is 42000 a second per port; edge capture (RC input) is an interrupt per edge.  DShot
+ * frames and their bidirectional replies go by DMA: per frame, a DMA interrupt at its end, a timer
+ * update when it has ended, and one when the reply window closes and the reply's edges, captured
+ * into a buffer, go to the port together.
  *
  * H7: DShot frames are sent by DMA from the HAL's own buffers, which must be in memory DMA1/DMA2
  * can reach (AXI SRAM or SRAM1-3, not DTCM): OMNI_STM32_DMA_SECTION names a linker section for

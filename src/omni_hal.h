@@ -75,8 +75,11 @@
  *     Send one frame: n compare values, the last 0 (line idle).  then_capture: once the last bit
  *     has ended (not when the DMA finishes), release the line and capture edges as
  *     omni_hal_capture_start() would, at the waveform's counter clock, until the next send;
- *     omni_port_rx_edge() receives them.  OMNI_E_BUSY while a frame is still being sent.
- *     omni_port_tx_done() when the frame has ended.
+ *     omni_port_rx_edge() receives them, as they come or together once the reply can be over
+ *     (ports/stm32 captures them by DMA and hands them over when its reply window closes, or at
+ *     the next send if that comes first).  The line is released until the next send.
+ *     OMNI_E_BUSY while a frame is still being sent.  omni_port_tx_done() when the frame has
+ *     ended.
  *
  * void omni_hal_waveform_stop(const omni_port_hw_t* hw);
  *

@@ -278,6 +278,8 @@ typedef struct {
     uint8_t wide;
     uint8_t users;
     uint8_t replying;          /* in bidirectional-reply capture (H7) */
+    uint8_t window_open;       /* replies still being captured, until the window's update */
+    uint32_t window;           /* the reply window, in counts from the frame's end */
     uint32_t base;
     uint32_t psc, arr;         /* the mode's timebase */
     uint32_t span;             /* counts per counter wrap, for the overflow extension */
@@ -324,6 +326,7 @@ static int timer_claim(const omni_port_hw_t* hw, uint8_t mode, uint32_t psc, uin
         t->span = arr + 1U;
         t->hi = 0;
         t->replying = 0;
+        t->window_open = 0;
         R(u.base, TIM_CR1) = 0;
         R(u.base, TIM_DIER) = 0;
         R(u.base, TIM_CCER) = 0;
@@ -448,6 +451,9 @@ void omni_hal_pulse_stop(const omni_port_hw_t* hw)
 #if OMNI_FAMILY == OMNI_FAMILY_H7
 
 static uint32_t dma_buf[MAX_ROUTE][20] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
+/* Reply edges, captured by DMA: a reply is 21 bits, so at most 22 transitions. */
+#define REPLY_EDGES 32U
+static uint32_t reply_buf[MAX_ROUTE][REPLY_EDGES] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
 static uint8_t route_timer[MAX_ROUTE], route_channel[MAX_ROUTE];
 
 static uint32_t dma_base(uint8_t route)
@@ -497,6 +503,11 @@ int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inve
     tim_state_t* t;
     const int r = timer_claim(hw, T_WAVEFORM, 0, (uint32_t)ticks - 1U, &t);
     if (r != OMNI_OK) return r;
+    /* The reply window: 30 us and 30 bits from the frame's end, longer than any reply (it starts
+     * within about 30 us and lasts 21 bits at 5/4 of the rate). */
+    uint64_t window = ((uint64_t)clk * (30000U + 30U * (uint64_t)bit_ns) + 500000000U) / 1000000000U;
+    if (!u.wide && window > 0x10000U) window = 0x10000U;
+    t->window = (uint32_t)window;
     RCC_AHB1ENR |= RCC_AHB1ENR_DMA1EN | RCC_AHB1ENR_DMA2EN;
     (void)RCC_AHB1ENR;
     channel_t* c = &t->ch[hw->channel - 1U];
@@ -510,9 +521,15 @@ int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inve
     return OMNI_OK;
 }
 
+static void replies_ended(tim_state_t* t);
+
 /* Back from reply capture to the bit timebase, every channel idle. */
 static void leave_reply(tim_state_t* t)
 {
+    /* Sent again before the window closed: the replies so far go to the ports here.  The update
+     * interrupt is off first, so that its handler (which needs it on) cannot hand them over too. */
+    R(t->base, TIM_DIER) &= ~TIM_DIER_UIE;
+    if (t->window_open) replies_ended(t);
     R(t->base, TIM_CR1) = 0;
     R(t->base, TIM_DIER) = 0;
     R(t->base, TIM_ARR) = t->arr;
@@ -582,6 +599,65 @@ void omni_stm32_dma_irq(uint8_t route)
     R(t->base, TIM_DIER) |= TIM_DIER_UIE;
 }
 
+/* Capture channel n's reply by DMA into reply_buf: every edge's counter value, no interrupt per
+ * edge.  Several ESCs answer at once, about 15 edges each in 30 us, and edges taken one interrupt
+ * at a time were lost to overcapture on whichever timer's vector waited behind another's. */
+static void reply_capture(tim_state_t* t, uint8_t n)
+{
+    channel_t* c = &t->ch[n - 1U];
+    const uint8_t route = c->route;
+    R(t->base, TIM_CCER) &= ~(0xFU << ccer_shift(n));
+    /* Input from its own pin, a two-sample filter at the timer clock, both edges. */
+    *ccmr(t->base, n) = (*ccmr(t->base, n) & ~(0xFFU << ccmr_shift(n))) |
+                        ((TIM_CCMR1_CC1S_0 | (1U << TIM_CCMR1_IC1F_POS)) << ccmr_shift(n));
+    R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (n - 1U));
+    c->level = pin_read(c->pin);           /* idle, before the reply's first edge */
+    const uint32_t d = dma_base(route), s = dma_stream(route);
+    R(d, DMA_SCR(s)) = 0;
+    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
+    }
+    dma_clear(route);
+    R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (n - 1U);
+    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)reply_buf[route];
+    R(d, DMA_SNDTR(s)) = REPLY_EDGES;
+    R(d, DMA_SCR(s)) = DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH | DMA_SCR_EN;   /* to memory */
+    R(t->base, TIM_CCER) |= (TIM_CCER_CC1E | TIM_CCER_CC1P | TIM_CCER_CC1NP) << ccer_shift(n);
+    R(t->base, TIM_DIER) |= TIM_DIER_CC1DE << (n - 1U);
+    c->state = C_REPLY;
+}
+
+/* The reply window has closed (or a frame is about to be sent): hand each channel's captured
+ * edges to its port.  The pins stay inputs until the next frame. */
+static void replies_ended(tim_state_t* t)
+{
+    t->window_open = 0;
+    R(t->base, TIM_DIER) &= ~TIM_DIER_UIE;
+    for (uint8_t n = 1; n <= 4U; n++) {
+        channel_t* c = &t->ch[n - 1U];
+        if (c->state != C_REPLY) continue;
+        R(t->base, TIM_DIER) &= ~(TIM_DIER_CC1DE << (n - 1U));
+        const uint8_t route = c->route;
+        const uint32_t d = dma_base(route), s = dma_stream(route);
+        R(d, DMA_SCR(s)) = 0;
+        while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
+        }
+        const uint32_t got = REPLY_EDGES - R(d, DMA_SNDTR(s));
+        dma_clear(route);
+        /* An edge the DMA did not take in time: the reply is incomplete. */
+        const uint8_t lost = (R(t->base, TIM_SR) & (TIM_SR_CC1OF << (n - 1U))) ? OMNI_EDGE_DISCONTINUITY : 0U;
+        R(t->base, TIM_SR) = ~(TIM_SR_CC1OF << (n - 1U));
+        const uint32_t* buf = reply_buf[route];
+        if (SCB_CCR & SCB_CCR_DC) {
+            for (uintptr_t a = (uintptr_t)buf; a < (uintptr_t)(buf + REPLY_EDGES); a += 32U) SCB_DCIMVAC = (uint32_t)a;
+            __asm__ volatile("dsb" ::: "memory");
+        }
+        for (uint32_t k = 0; k < got; k++) {
+            c->level ^= 1U;
+            omni_port_rx_edge(c->port, buf[k], c->level, k + 1U == got ? lost : 0U);
+        }
+    }
+}
+
 /* Frames that have ended: done, and once none on the timer is still sending, the replies. */
 static void frames_ended(tim_state_t* t)
 {
@@ -598,23 +674,21 @@ static void frames_ended(tim_state_t* t)
     if (sending) return;
     R(t->base, TIM_DIER) &= ~TIM_DIER_UIE;
     if (!reply) return;
-    /* Every channel wanting a reply listens, on a free-running counter extended by its overflows:
-     * the reply comes about 30 us after the frame and lasts about 21 bits. */
+    /* Every channel wanting a reply listens for one window, counted from 0 so the edges' counter
+     * values are their times since the frame ended; its update hands them over. */
     R(t->base, TIM_CR1) = 0;
-    R(t->base, TIM_ARR) = 0xFFFFU;
-    t->span = 0x10000U;
-    t->hi = 0;
+    R(t->base, TIM_ARR) = t->window - 1U;
     for (uint8_t n = 1; n <= 4U; n++) {
         channel_t* c = &t->ch[n - 1U];
         if (c->state != C_IDLE || !c->then_capture) continue;
         c->then_capture = 0;
-        channel_capture(t, n);
-        c->state = C_REPLY;
+        reply_capture(t, n);
     }
     R(t->base, TIM_EGR) = TIM_EGR_UG;
     R(t->base, TIM_SR) = 0;
     R(t->base, TIM_DIER) |= TIM_DIER_UIE;
     t->replying = 1;
+    t->window_open = 1;
     R(t->base, TIM_CR1) = TIM_CR1_CEN;
 }
 
@@ -653,6 +727,11 @@ static void frames_ended(tim_state_t* t)
     (void)t;
 }
 
+static void replies_ended(tim_state_t* t)
+{
+    (void)t;
+}
+
 #endif
 
 void omni_stm32_timer_irq(uint8_t timer)
@@ -666,7 +745,7 @@ void omni_stm32_timer_irq(uint8_t timer)
     const bool wrapped = (sr & TIM_SR_UIF) && (dier & TIM_DIER_UIE);
     for (uint8_t n = 1; n <= 4U; n++) {
         channel_t* c = &t->ch[n - 1U];
-        if ((c->state != C_CAPTURE && c->state != C_REPLY) || !(sr & (TIM_SR_CC1IF << (n - 1U)))) continue;
+        if (c->state != C_CAPTURE || !(sr & (TIM_SR_CC1IF << (n - 1U)))) continue;   /* replies: by DMA */
         const uint32_t ccr = R(b, TIM_CCR1 + 4U * (n - 1U));      /* reading clears CCnIF */
         uint8_t flags = 0;
         if (sr & (TIM_SR_CC1OF << (n - 1U))) {
@@ -678,7 +757,7 @@ void omni_stm32_timer_irq(uint8_t timer)
             c->level ^= 1U;
         }
         uint32_t ticks = ccr;
-        if (!t->wide || t->replying) {
+        if (!t->wide) {
             /* A capture early in the counter's span while an overflow is pending happened after it. */
             uint32_t hi = t->hi;
             if (wrapped && ccr < t->span / 2U) hi += t->span;
@@ -690,6 +769,8 @@ void omni_stm32_timer_irq(uint8_t timer)
         R(b, TIM_SR) = ~TIM_SR_UIF;
         if (t->mode == T_WAVEFORM && !t->replying) {
             frames_ended(t);
+        } else if (t->mode == T_WAVEFORM) {
+            replies_ended(t);
         } else {
             t->hi += t->span;
         }

@@ -259,9 +259,11 @@
      (t) == 5 ? 54U + (c) : (t) == 8 ? 46U + (c) : (t) == 15 ? ((c) == 1 ? 105U : 0U) :           \
      (t) == 16 ? ((c) == 1 ? 109U : 0U) : (t) == 17 ? ((c) == 1 ? 111U : 0U) : 0U)
 
-/* Cortex-M7 data cache: clean before a DMA reads memory the core wrote. */
+/* Cortex-M7 data cache: clean before a DMA reads memory the core wrote, invalidate before the
+ * core reads memory a DMA wrote. */
 #define SCB_CCR REG32(0xE000ED14U)
 #define SCB_CCR_DC (1U << 16)
+#define SCB_DCIMVAC REG32(0xE000EF5CU)
 #define SCB_DCCMVAC REG32(0xE000EF68U)
 
 #else

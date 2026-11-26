@@ -196,7 +196,14 @@ The project defines `OMNI_FAMILY` and the USART and timer kernel clocks
 (`OMNI_STM32_CPU_HZ`), enables the vectors it uses at the
 priorities it chooses, and calls `omni_stm32_uart_irq()`, `omni_stm32_timer_irq()` and
 `omni_stm32_dma_irq()` from them.  On H7 the DShot buffers must be in memory DMA1/DMA2 can reach
-(`OMNI_STM32_DMA_SECTION`); the data cache is cleaned before each transfer.
+(`OMNI_STM32_DMA_SECTION`); the data cache is cleaned before each transfer and invalidated before
+captured replies are read.
+
+Bidirectional DShot replies are captured by DMA too: after each frame the motor's DMA stream takes
+every edge's counter value into a buffer for a reply window of 30 us and 30 bits, and one timer
+interrupt at its close hands them to the port.  Several ESCs answer at once, about 15 edges each in
+30 us; taken one interrupt per edge they overran on whichever timer's vector waited behind
+another's (a third of the replies lost on the Lucid's TIM3), and by DMA every reply arrives.
 
 ## Boards
 
