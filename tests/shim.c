@@ -328,4 +328,12 @@ int t_esc_erase_message(uint8_t* out) { return omni_esc_boot_erase_message(out);
 int t_esc_erase(uint16_t address) { return omni_esc_boot_erase(&esc_hw, address); }
 int t_esc_write(uint16_t address, const uint8_t* data, uint32_t n) { return omni_esc_boot_write(&esc_hw, address, data, n); }
 int t_esc_verify(uint16_t address, const uint8_t* data, uint32_t n) { return omni_esc_boot_verify(&esc_hw, address, data, n); }
-int t_esc_flash(uint16_t address, const uint8_t* data, uint32_t n) { return omni_esc_boot_flash(&esc_hw, address, data, n); }
+int t_esc_flash(uint16_t page, uint16_t address, const uint8_t* data, uint32_t n)
+{
+    return omni_esc_boot_flash(&esc_hw, page, address, data, n);
+}
+int t_esc_page(uint16_t signature)
+{
+    omni_esc_boot_info_t info = {.signature = signature};
+    return omni_esc_boot_page(&info);
+}

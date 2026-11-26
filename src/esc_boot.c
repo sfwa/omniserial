@@ -38,6 +38,17 @@ int omni_esc_boot_info(const uint8_t* reply, uint16_t n, omni_esc_boot_info_t* o
     return OMNI_OK;
 }
 
+int omni_esc_boot_is_arm(const omni_esc_boot_info_t* info)
+{
+    const unsigned hi = info ? info->signature >> 8 : 0U;
+    return info && (info->signature & 0xFFU) == 0x06U && hi > 0x00U && hi < 0x90U;
+}
+
+uint16_t omni_esc_boot_page(const omni_esc_boot_info_t* info)
+{
+    return omni_esc_boot_is_arm(info) ? (uint16_t)OMNI_ESC_BOOT_PAGE_ARM : (uint16_t)OMNI_ESC_BOOT_PAGE;
+}
+
 uint16_t omni_esc_boot_address_message(uint16_t address, uint8_t out[6])
 {
     out[0] = 0xFF;
@@ -239,20 +250,16 @@ int omni_esc_boot_verify(const omni_port_hw_t* hw, uint16_t address, const uint8
     return OMNI_OK;
 }
 
-int omni_esc_boot_flash(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n)
+int omni_esc_boot_flash(const omni_port_hw_t* hw, uint16_t page, uint16_t address, const uint8_t* data,
+                        uint32_t n)
 {
-    if (!hw || !data || address % OMNI_ESC_BOOT_PAGE != 0U || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
-    while (n != 0U) {
-        const uint32_t k = n < OMNI_ESC_BOOT_PAGE ? n : OMNI_ESC_BOOT_PAGE;
-        int r = omni_esc_boot_erase(hw, address);
-        if (r == OMNI_OK) r = omni_esc_boot_write(hw, address, data, k);
-        if (r == OMNI_OK) r = omni_esc_boot_verify(hw, address, data, k);
+    if (!hw || !data || page == 0U || address % page != 0U || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
+    for (uint32_t at = address; at < address + n; at += page) {
+        const int r = omni_esc_boot_erase(hw, (uint16_t)at);
         if (r != OMNI_OK) return r;
-        address = (uint16_t)(address + k);
-        data += k;
-        n -= k;
     }
-    return OMNI_OK;
+    const int r = omni_esc_boot_write(hw, address, data, n);
+    return r != OMNI_OK ? r : omni_esc_boot_verify(hw, address, data, n);
 }
 
 /* The restart message is four zero bytes, and so is any run of them: whatever the bootloader was

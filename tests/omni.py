@@ -79,9 +79,12 @@ def lib():
         L.t_esc_program_message.argtypes = [u8p]
         L.t_esc_erase_message.argtypes = [u8p]
         L.t_esc_erase.argtypes = [ctypes.c_uint16]
-        for name in ('t_esc_write', 't_esc_verify', 't_esc_flash'):
+        for name in ('t_esc_write', 't_esc_verify'):
             getattr(L, name).argtypes = [ctypes.c_uint16, ctypes.c_char_p, ctypes.c_uint32]
+        L.t_esc_flash.argtypes = [ctypes.c_uint16, ctypes.c_uint16, ctypes.c_char_p, ctypes.c_uint32]
+        L.t_esc_page.argtypes = [ctypes.c_uint16]
         L.host_onewire_emulate.argtypes = [ctypes.c_uint16, ctypes.c_uint16]
+        L.host_onewire_emulate_arm.argtypes = [ctypes.c_uint16, ctypes.c_uint16]
         L.host_onewire_flash_set.argtypes = [ctypes.c_uint16, ctypes.c_char_p, ctypes.c_int]
         L.host_onewire_flash_get.argtypes = [ctypes.c_uint16, u8p, ctypes.c_int]
         L.host_onewire_stuck.argtypes = [ctypes.c_uint16, ctypes.c_uint8]

@@ -230,6 +230,8 @@ static struct {
     int on;
     enum { BL_SIGN, BL_SIGN_CRC, BL_COMMAND, BL_DATA, BL_DATA_CRC, BL_RUNNING } state;
     uint16_t boot_start, signature;
+    uint32_t page;                         /* what an erase clears */
+    int arm;                               /* AM32's: bootloader below 0x1000, erase on a page start */
     uint8_t flash[0x10000];
     uint8_t stuck[0x10000];                /* bits that read 1 whatever is programmed */
     uint8_t msg[6];
@@ -283,13 +285,18 @@ static void bl_command(void)
             bl.state = BL_RUNNING;
         }
     } else if (cmd == 0x01 || cmd == 0x02) {
-        if (bl.dptr >= bl.boot_start) {
+        if (bl.arm ? bl.dptr < 0x1000U : bl.dptr >= bl.boot_start) {
             bl_main(0xC5);
             return;
         }
         if (cmd == 0x02) {
-            memset(bl.flash + (bl.dptr & ~0x1FFU), 0xFF, 0x200);
+            memset(bl.flash + (bl.dptr & ~(bl.page - 1U)), 0xFF, bl.page);
             bl.erases++;
+        } else if (bl.arm) {               /* AM32's save_flash_nolib(): erase on a page's first byte */
+            if (bl.dptr % bl.page == 0U) memset(bl.flash + bl.dptr, 0xFF, bl.page);
+            for (unsigned i = 0; i < bl.count && bl.dptr + i < 0x10000U; i++) bl.flash[bl.dptr + i] &= bl.xram[i & 0xFFU];
+            bl.dptr = (uint16_t)(bl.dptr + bl.count);
+            bl.programs++;
         } else {
             for (unsigned i = 0; i < bl.count; i++, bl.dptr++) {
                 if ((bl.dptr >> 8) >= (bl.boot_start >> 8)) continue;   /* skipped, not written */
@@ -385,6 +392,15 @@ void host_onewire_emulate(uint16_t signature, uint16_t boot_start)
     bl.on = 1;
     bl.signature = signature;
     bl.boot_start = boot_start;
+    bl.page = 0x200;
+}
+
+/* The same as an ARM (AM32) bootloader: its own pages the first 4 KB, flash pages of page bytes. */
+void host_onewire_emulate_arm(uint16_t signature, uint16_t page)
+{
+    host_onewire_emulate(signature, 0);
+    bl.arm = 1;
+    bl.page = page;
 }
 
 void host_onewire_flash_set(uint16_t address, const uint8_t* data, int n) { memcpy(bl.flash + address, data, (size_t)n); }

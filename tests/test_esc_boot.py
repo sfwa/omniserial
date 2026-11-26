@@ -212,7 +212,7 @@ class Bootloader(unittest.TestCase):
         changed = bytearray(page)
         changed[0x00:0x04] = b'\x10\x20\x30\x40'
         changed[0x40] = 0xFF                 # bits set again: only an erase can do that
-        self.assertEqual(L.t_esc_flash(0x1A00, bytes(changed), 512), omni.OK)
+        self.assertEqual(L.t_esc_flash(512, 0x1A00, bytes(changed), 512), omni.OK)
         self.assertEqual(flash_get(0x1A00, 512), bytes(changed))
         self.assertEqual(flash_get(0, 0x1A00), firmware)
         self.assertEqual(L.host_onewire_erases(), 1)
@@ -223,7 +223,7 @@ class Bootloader(unittest.TestCase):
         old = bytes(0x1A00)
         L.host_onewire_flash_set(0, old, len(old))
         image = bytes((i * 7 + 1) & 0xFF for i in range(0x1A00 - 100))   # its last page part full
-        self.assertEqual(L.t_esc_flash(0, image, len(image)), omni.OK)
+        self.assertEqual(L.t_esc_flash(512, 0, image, len(image)), omni.OK)
         self.assertEqual(flash_get(0, len(image)), image)
         self.assertEqual(flash_get(len(image), 100), b'\xff' * 100)      # the rest of that page erased
         self.assertEqual(L.host_onewire_erases(), 13)
@@ -240,15 +240,76 @@ class Bootloader(unittest.TestCase):
 
     def test_read_back_catches_a_bad_cell(self):
         L.host_onewire_stuck(0x0213, 0x04)
-        self.assertEqual(L.t_esc_flash(0x0200, bytes(512), 512), omni.E_VERIFY)
+        self.assertEqual(L.t_esc_flash(512, 0x0200, bytes(512), 512), omni.E_VERIFY)
 
     def test_bootloader_pages_refused(self):
         self.assertEqual(L.t_esc_erase(0x1C00), omni.E_RANGE)
-        self.assertEqual(L.t_esc_flash(0x1C00, bytes(512), 512), omni.E_RANGE)
-        self.assertEqual(L.t_esc_flash(0x1A10, bytes(16), 16), omni.E_ARGUMENT)   # off a page boundary
-        self.assertEqual(L.t_esc_flash(0xFE00, bytes(1024), 1024), omni.E_ARGUMENT)
+        self.assertEqual(L.t_esc_flash(512, 0x1C00, bytes(512), 512), omni.E_RANGE)
+        self.assertEqual(L.t_esc_flash(512, 0x1A10, bytes(16), 16), omni.E_ARGUMENT)   # off a page boundary
+        self.assertEqual(L.t_esc_flash(512, 0xFE00, bytes(1024), 1024), omni.E_ARGUMENT)
         # Still in the command loop after the refusals.
-        self.assertEqual(L.t_esc_flash(0x0000, bytes(512), 512), omni.OK)
+        self.assertEqual(L.t_esc_flash(512, 0x0000, bytes(512), 512), omni.OK)
+
+
+class ArmBootloader(unittest.TestCase):
+    """BLHeli_32 and AM32 ESCs: the same protocol, flash pages of 1 or 2 KB, the bootloader in the
+    first 4 KB, and (AM32) an erase whenever a program starts a page."""
+
+    def connect(self, signature, page):
+        L.host_onewire_reset()
+        L.host_onewire_emulate_arm(signature, page)
+        out = (ctypes.c_uint32 * 7)()
+        self.assertEqual(L.t_esc_connect(out), omni.OK)
+        self.assertEqual(out[4], signature)
+
+    def test_page_from_signature(self):
+        self.assertEqual(L.t_esc_page(0xE8B2), 512)        # EFM8BB21
+        self.assertEqual(L.t_esc_page(0x1F06), 1024)       # AM32, 32 KB (STM32F051)
+        self.assertEqual(L.t_esc_page(0x3506), 1024)       # AM32, 64 KB
+        self.assertEqual(L.t_esc_page(0x9006), 512)        # outside Betaflight's ARM range
+
+    def test_configure_am32_f051(self):
+        """AM32 on a 32 KB STM32F051: settings at 0x7C00, 1 KB pages."""
+        self.connect(0x1F06, 1024)
+        firmware = bytes((i * 13 + 5) & 0xFF for i in range(0x7C00 - 0x1000))
+        L.host_onewire_flash_set(0x1000, firmware, len(firmware))
+        L.host_onewire_flash_set(0x7C00, bytes(range(192)), 192)
+        settings = buf(192)
+        self.assertEqual(L.t_esc_read(0x7C00, settings, 192), omni.OK)
+        changed = bytearray(settings)
+        changed[17] = 0xFF                   # a bit set again
+        self.assertEqual(L.t_esc_flash(L.t_esc_page(0x1F06), 0x7C00, bytes(changed), 192), omni.OK)
+        self.assertEqual(flash_get(0x7C00, 192), bytes(changed))
+        self.assertEqual(flash_get(0x1000, len(firmware)), firmware)
+        self.assertEqual(L.host_onewire_erases(), 1)
+
+    def test_reflash_two_kilobyte_pages(self):
+        """A 64 KB STM32G071 has 2 KB pages, which its signature does not say: the 1 KB step still
+        works, because every erase comes before any write."""
+        self.connect(0x3506, 2048)
+        L.host_onewire_flash_set(0x1000, bytes(0xE800), 0xE800)
+        image = bytes((i * 7 + 1) & 0xFF for i in range(0x3000 - 8))     # ends inside a page
+        self.assertEqual(L.t_esc_flash(L.t_esc_page(0x3506), 0x1000, image, len(image)), omni.OK)
+        self.assertEqual(flash_get(0x1000, len(image)), image)
+        self.assertEqual(flash_get(0x1000 + len(image), 8), b'\xff' * 8)
+        self.assertEqual(flash_get(0x4000, 16), bytes(16))                # the next page untouched
+        self.assertEqual(L.host_onewire_erases(), 12)
+
+    def test_one_page_at_a_time_would_not(self):
+        """Erasing a 1 KB step after writing the one before it wipes a 2 KB page's first half: what
+        omni_esc_boot_flash() avoids.  Here done by hand, the read-back catches it."""
+        self.connect(0x3506, 2048)
+        data = b'\x5a' * 1024
+        self.assertEqual(L.t_esc_erase(0x1000), omni.OK)
+        self.assertEqual(L.t_esc_write(0x1000, data, 1024), omni.OK)
+        self.assertEqual(L.t_esc_erase(0x1400), omni.OK)
+        self.assertEqual(L.t_esc_verify(0x1000, data, 1024), omni.E_VERIFY)
+
+    def test_bootloader_refused(self):
+        self.connect(0x1F06, 1024)
+        self.assertEqual(L.t_esc_flash(1024, 0x0C00, bytes(1024), 1024), omni.E_RANGE)
+        self.assertEqual(L.t_esc_flash(1024, 0x1000, bytes(1024), 1024), omni.OK)
+        self.assertEqual(L.t_esc_flash(0, 0x1000, bytes(8), 8), omni.E_ARGUMENT)
 
 
 if __name__ == '__main__':

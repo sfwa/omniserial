@@ -13,7 +13,7 @@ implements: as register writes on bare metal, or as calls into an RTOS's drivers
 implementation for STM32F0, F3, F4 and H7 (the families [µBL](https://github.com/thiemar/mubl)
 supports) is in `ports/stm32`, with the TBS Lucid H7 (STM32H743VIH6) as the first board.
 
-Status: everything above the hardware contract is tested on a host simulation (91 tests: codecs
+Status: everything above the hardware contract is tested on a host simulation (96 tests: codecs
 against independent encoders, ports end to end on a simulated wire including detection, SRXL2
 against Spektrum's reference device code, the ESC bootloader link against a real ESC's replies
 and a model of its bootloader, and build variants).  The STM32 HAL and the Lucid H7 example build for every board and the HAL's
@@ -138,10 +138,10 @@ Betaflight and ArduPilot choose, not tested here.
 
 BLHeli_S and Bluejay ESCs keep the BLHeli bootloader, which speaks 19200 baud half duplex on the
 motor signal wire, the link BLHeliSuite and ESC Configurator use through a flight controller's
-4-way interface.  `src/esc_boot.h` has its codec (CRC-16 0xA001, connect, set address, set buffer,
-read, program and erase flash, restart, and their replies) and, over the HAL's one-wire operations,
-blocking sessions to read, erase, write, verify and flash pages, enough to configure an ESC or
-reflash it:
+4-way interface.  BLHeli_32 and AM32 ESCs (ARM) keep bootloaders that speak the same protocol.
+`src/esc_boot.h` has its codec (CRC-16 0xA001, connect, set address, set buffer, read, program and
+erase flash, restart, and their replies) and, over the HAL's one-wire operations, blocking sessions
+to read, erase, write, verify and flash pages, enough to configure an ESC or reflash it:
 
 ```c
 omni_port_stop(&motor1);                            /* the line must be the link's */
@@ -152,7 +152,8 @@ if (omni_esc_boot_connect(&motor1_hw, &info) == OMNI_OK) {   /* "471d", 0xE8B5 (
     uint8_t settings[OMNI_ESC_BOOT_PAGE];
     omni_esc_boot_read(&motor1_hw, 0x3000, settings, sizeof settings);   /* Bluejay on BB51 */
     settings[...] = ...;                                                 /* the firmware's layout */
-    omni_esc_boot_flash(&motor1_hw, 0x3000, settings, sizeof settings); /* erase, write, read back */
+    omni_esc_boot_flash(&motor1_hw, omni_esc_boot_page(&info), 0x3000,  /* erase, write, read back */
+                        settings, sizeof settings);
     omni_esc_boot_restart(&motor1_hw);   /* else the bootloader ignores DShot from now on */
 }
 omni_hal_onewire_release(&motor1_hw);
@@ -160,10 +161,19 @@ omni_hal_onewire_release(&motor1_hw);
 
 Once connected, the bootloader stays in its command loop, where DShot frames are only bad
 commands: end each session with `omni_esc_boot_restart()`, which puts it back where DShot starts
-the ESC's firmware.  `omni_esc_boot_flash()` replaces whole pages (512 bytes on EFM8): each is
-erased, written and read back; reflashing is the same over the firmware's pages.  The bootloader
-refuses its own pages (from 0x1C00 on EFM8BB21, 0xF000 on EFM8BB51).  The sessions are tested
-against a model of the bootloader written from its source (`tests/host_hal.c`).
+the ESC's firmware.  `omni_esc_boot_flash()` replaces whole pages: it erases every page the data
+reaches, then writes the data, then reads it back; reflashing is the same over the firmware's
+pages.  Its page step is `omni_esc_boot_page()`: 512 bytes on EFM8, 1 KB on ARM ESCs (as
+Betaflight has it).  The signature does not tell 1 KB parts (STM32F0, AT32F421, GD32E230) from
+2 KB ones (STM32G0, G4, L4); because nothing is written until every erase is done, the 1 KB step
+works on both, as long as the address is on a 2 KB boundary there.  CH32V203 ESCs need 256.  The
+bootloader refuses its own pages (from 0x1C00 on EFM8BB21, 0xF000 on EFM8BB51; AM32's are its
+first 4 KB).  AM32's settings are at 0x7C00 (32 KB parts) or 0xF800 (64 KB); on 128 KB parts they
+are at 0x1F800, which 16-bit bootloader addresses do not reach.  BLHeli_32's settings layout is
+not published.  The sessions are tested against a model of the bootloader written from its source
+(`tests/host_hal.c`), in its EFM8 form and in an AM32 form (1 and 2 KB pages, the bootloader in
+the first 4 KB, an erase when a program starts a page) written from AM32's flash code; the AM32
+bootloader's own source has not been checked.
 `omni_hal_onewire_settling()` times how the line settles when released (pull-up, pull-down,
 undriven), a look at what the ESC puts on it.
 
