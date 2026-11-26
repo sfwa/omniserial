@@ -1,0 +1,67 @@
+/*
+ * The bare-metal STM32 HAL: omniserial's hardware contract (src/omni_hal.h) as register writes, for
+ * the families µBL supports.  Use it with -DOMNI_HAL_HEADER='"omni_hal_stm32.h"' and
+ * -Iports/stm32, and build ports/stm32/omni_hal_stm32.c with the library.
+ *
+ *              USART (RX, TX, half duplex, IDLE)   inversion   capture, PWM   DShot output (DMA)   one-wire
+ *     F0       yes                                 yes         yes            not yet              no
+ *     F3       yes                                 yes         yes            not yet              yes
+ *     F4       yes                                 no          yes            not yet              yes
+ *     H7       yes                                 yes         yes            yes, and bidirectional yes
+ *
+ * One-wire (the ESC bootloader link) is bit-banged on the timer pin with the DWT cycle counter,
+ * interrupts masked for each whole exchange.
+ *
+ * The project provides, before this header (its OMNI_CONFIG_HEADER, or the command line):
+ *
+ *     OMNI_FAMILY                 OMNI_FAMILY_F0, _F3, _F4 or _H7
+ *     OMNI_STM32_USART_HZ(bus)    the USART kernel clock on APB1 (bus 1) or APB2 (bus 2)
+ *     OMNI_STM32_TIMER_HZ(bus)    the timer kernel clock on APB1 or APB2 (twice the APB clock
+ *                                 when its prescaler is not 1)
+ *     OMNI_STM32_CPU_HZ           the CPU clock, which times the one-wire link's bits (F3, F4, H7;
+ *                                 without it, and on F0, the one-wire operations are unsupported)
+ *
+ * and, for each interrupt vector it uses, calls the matching handler below; it enables those
+ * vectors in the NVIC itself, at the priorities it chooses (the HAL never touches the NVIC).  Each
+ * omni_port_hw_t's user field points to its omni_port_t.
+ *
+ * Interrupt work: a received byte, a captured edge, a sent byte, each is one interrupt.  At 420000
+ * baud that is 42000 a second per port; edge capture (RC input) is an interrupt per edge.  DShot
+ * frames and their bidirectional replies go by DMA: per frame, a DMA interrupt at its end, a timer
+ * update when it has ended, and one when the reply window closes and the reply's edges, captured
+ * into a buffer, go to the port together.
+ *
+ * H7: DShot frames are sent by DMA from the HAL's own buffers, which must be in memory DMA1/DMA2
+ * can reach (AXI SRAM or SRAM1-3, not DTCM): OMNI_STM32_DMA_SECTION names a linker section for
+ * them (default: ordinary .bss, which must then be placed there).  The data cache is cleaned
+ * before each transfer when it is on.
+ */
+#ifndef OMNI_HAL_STM32_H
+#define OMNI_HAL_STM32_H
+
+#include <stdint.h>
+
+#include "omni_config.h"
+
+#ifndef OMNI_FAMILY
+#error "ports/stm32: define OMNI_FAMILY"
+#endif
+
+#if OMNI_FAMILY == OMNI_FAMILY_F4
+#define OMNI_HAL_CAN_INVERT 0          /* USART v1 has no RXINV/TXINV */
+#else
+#define OMNI_HAL_CAN_INVERT 1
+#endif
+
+/* DMA routes for omni_port_hw_t.dma: DMA controller 1 or 2, stream 0 to 7 (H7). */
+#define OMNI_STM32_DMA(controller, stream) (1U + 8U * ((controller) - 1U) + (stream))
+
+struct omni_port;
+
+/* From the vectors: USARTn / UARTn; TIMn (for TIM1 and TIM8 from both the capture/compare and the
+ * update vectors); the DMA stream of a route. */
+void omni_stm32_uart_irq(uint8_t usart);
+void omni_stm32_timer_irq(uint8_t timer);
+void omni_stm32_dma_irq(uint8_t route);
+
+#endif /* OMNI_HAL_STM32_H */
