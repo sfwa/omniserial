@@ -117,6 +117,29 @@
  *     far side): driven to one level for 200 us, then released as an input with the pull-up,
  *     pull-down or neither, and timed until it reads the other level.  Leaves the pin as
  *     omni_hal_onewire_attach() does.
+ *
+ * ---- Serial link (OMNI_AP_BOOT; a HAL without it sets OMNI_AP_BOOT 0) -----------------------
+ *
+ * Full-duplex asynchronous serial, 8N1, on the port's USART, hw->tx_pin and hw->rx_pin, outside
+ * the port layer: what a bootloader on the far side speaks (src/ap_boot.h).  The port must be
+ * stopped first.  Each exchange blocks until it is done, and may wait tens of seconds (a chip
+ * erase).  ports/stm32 polls the USART (receiving by DMA on H7 when the port has a DMA route),
+ * interrupts on, calling OMNI_STM32_ONEWIRE_WAIT() while it waits.
+ *
+ * int omni_hal_link_attach(const omni_port_hw_t* hw);
+ *     Take the USART and its pins: TX driven high (idle), RX an input with its pull-up.
+ *     OMNI_E_CONFLICT when the port's UART is running.
+ *
+ * void omni_hal_link_release(const omni_port_hw_t* hw);
+ *     Stop the USART; its pins undriven, as a stopped port leaves them.
+ *
+ * int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx,
+ *                            uint8_t* rx, uint16_t max_rx, uint32_t first_us, uint32_t gap_us,
+ *                            uint16_t* received);
+ *     Discard anything received before, send tx, and store what arrives from the first byte sent
+ *     on, until max_rx bytes have arrived, or none came within first_us of the end of sending
+ *     (before the first) or within gap_us of the previous one.  *received counts the bytes
+ *     stored.  OMNI_E_RANGE on a framing error or a byte lost, which ends reception there.
  */
 #ifndef OMNI_HAL_H
 #define OMNI_HAL_H
@@ -202,6 +225,16 @@ int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uin
 #endif
 #ifndef omni_hal_onewire_settling
 int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_line_settling_t* out);
+#endif
+#ifndef omni_hal_link_attach
+int omni_hal_link_attach(const omni_port_hw_t* hw);
+#endif
+#ifndef omni_hal_link_release
+void omni_hal_link_release(const omni_port_hw_t* hw);
+#endif
+#ifndef omni_hal_link_exchange
+int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received);
 #endif
 
 #endif /* OMNI_HAL_H */

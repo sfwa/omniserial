@@ -13,7 +13,7 @@ implements: as register writes on bare metal, or as calls into an RTOS's drivers
 implementation for STM32F0, F3, F4 and H7 (the families [µBL](https://github.com/thiemar/mubl)
 supports) is in `ports/stm32`, with the TBS Lucid H7 (STM32H743VIH6) as the first board.
 
-Status: everything above the hardware contract is tested on a host simulation (99 tests: codecs
+Status: everything above the hardware contract is tested on a host simulation (109 tests: codecs
 against independent encoders, ports end to end on a simulated wire including detection, SRXL2
 against Spektrum's reference device code, the ESC bootloader link against a real ESC's replies
 and a model of its bootloader, and build variants).  The STM32 HAL and the Lucid H7 example build for every board and the HAL's
@@ -26,7 +26,7 @@ the F0/F3/F4 HAL have not run on hardware yet.
 ## Contents
 
 - [Protocols](#protocols) · [Roles](#roles) · [Detection](#detection)
-- [Using it](#using-it) · [DShot pulse widths](#dshot-pulse-widths) · [ESC bootloader link](#esc-bootloader-link)
+- [Using it](#using-it) · [DShot pulse widths](#dshot-pulse-widths) · [ESC bootloader link](#esc-bootloader-link) · [ArduPilot bootloader](#ardupilot-bootloader)
 - [The hardware contract](#the-hardware-contract) · [STM32](#stm32)
 - [Boards](#boards) · [Configuration](#configuration) · [Building and testing](#building-and-testing)
 - [Size](#size) · [Limitations](#limitations)
@@ -188,6 +188,42 @@ with the port's DMA route, polled elsewhere, interrupts on throughout, calling
 USART TX reaches is bit-banged with interrupts masked for each exchange (up to about 35 ms), for
 the bench, not for flight.  On the Lucid H7 only M5 (USART2) is given its USART.
 
+## ArduPilot bootloader
+
+ArduPilot's bootloader, on flight controllers and AP_Periph devices alike, speaks the PX4
+bootloader protocol on its USB and serial ports: 115200 baud 8N1, full duplex, each command
+answered with its data, INSYNC and a status.  `src/ap_boot.h` has its codec (sync, device
+information, chip erase, program, CRC, boot, set baud and boot delay; the CRC the bootloader
+reports for an image) and, over the HAL's serial link operations, blocking sessions to sync,
+identify, erase, program, check the CRC and boot, and to flash an image read a piece at a time
+from wherever it is kept:
+
+```c
+omni_port_stop(&telem2);                            /* the UART must be the link's */
+omni_hal_link_attach(&telem2_hw);
+/* reset the device: power, or its application's reboot-to-bootloader command; then */
+omni_ap_boot_info_t info;
+if (omni_ap_boot_sync(&telem2_hw, 0, 5000) == OMNI_OK &&
+    omni_ap_boot_identify(&telem2_hw, 0, &info) == OMNI_OK && info.board_id == image_board_id) {
+    omni_ap_boot_flash(&telem2_hw, 0, &info, read_image, &image, image_size);  /* erase, write, CRC */
+    omni_ap_boot_boot(&telem2_hw, 0);                                         /* start it */
+}
+omni_hal_link_release(&telem2_hw);
+```
+
+The bootloader waits a few seconds after a reset before it starts a valid application, so the
+sync starts in that window and retries every 50 ms.  It takes any image: check the board ID
+against the image's (an `.apj` file's `board_id`; the image is its decompressed `image`) first.
+`omni_ap_boot_flash()` erases (up to 30 s allowed), programs 252 bytes an exchange, and compares
+the bootloader's CRC of its whole application flash with the image's (`OMNI_E_VERIFY` if they
+differ).  ArduPilot's bootloader keeps the image's first words back until it boots it, so a
+part-written image never starts.  The sessions are tested against a model of the bootloader
+written from the protocol (`tests/host_hal.c`).
+
+The STM32 HAL runs the link on the port's USART, TX and RX pins, full duplex, polled with
+interrupts on (receiving by DMA on H7 when the port has a DMA route), calling
+`OMNI_STM32_ONEWIRE_WAIT()` while it waits.  Any of a board's UART ports will do.
+
 ## The hardware contract
 
 `src/omni_hal.h` documents it in full.  The project names a header with `OMNI_HAL_HEADER`, which
@@ -201,6 +237,7 @@ defines each function as a macro, a static inline function or an extern function
 | `omni_hal_pulse_start(hw, period_ns, active_low, clock)`, `omni_hal_pulse_set(hw, ticks)`, `_stop` | PWM output |
 | `omni_hal_waveform_start(hw, bit_ns, inverted, clock)`, `_send(hw, compare, n, then_capture)`, `_stop` | DShot: one compare value per bit, then optionally capture the reply |
 | `omni_hal_onewire_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)`, `_settling` | half-duplex serial on one pin, the USART's TX pin or the timer pin (ESC bootloaders); optional, `OMNI_ESC_BOOT 0` without it |
+| `omni_hal_link_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)` | full-duplex serial on the USART's TX and RX pins, blocking (the ArduPilot bootloader); optional, `OMNI_AP_BOOT 0` without it |
 
 A port's `omni_port_hw_t` names its resources (USART, timer and channel, DMA route, RX, TX and
 capture pins with their alternate functions, board inversion) and carries a `user` pointer for the
@@ -211,15 +248,15 @@ there.  A HAL that cannot do something returns `OMNI_E_UNSUPPORTED` and the port
 
 `ports/stm32/omni_hal_stm32.c` with `-DOMNI_HAL_HEADER='"omni_hal_stm32.h"' -Iports/stm32`.
 
-|  | USART (RX, TX, half duplex, idle) | inversion | capture, PWM | DShot output (DMA) | one-wire |
-| --- | --- | --- | --- | --- | --- |
-| F0 | yes | yes | yes | not yet | no (no cycle counter) |
-| F3 | yes | yes | yes | not yet | USART (polled) or bit-banged |
-| F4 | yes | no (USART v1) | yes | not yet | USART (polled) or bit-banged |
-| H7 | yes | yes | yes | yes, and bidirectional | USART by DMA, or bit-banged |
+|  | USART (RX, TX, half duplex, idle) | inversion | capture, PWM | DShot output (DMA) | one-wire | serial link |
+| --- | --- | --- | --- | --- | --- | --- |
+| F0 | yes | yes | yes | not yet | no (no cycle counter) | no (no cycle counter) |
+| F3 | yes | yes | yes | not yet | USART (polled) or bit-banged | polled |
+| F4 | yes | no (USART v1) | yes | not yet | USART (polled) or bit-banged | polled |
+| H7 | yes | yes | yes | yes, and bidirectional | USART by DMA, or bit-banged | receiving by DMA |
 
 The project defines `OMNI_FAMILY` and the USART and timer kernel clocks
-(`OMNI_STM32_USART_HZ(bus)`, `OMNI_STM32_TIMER_HZ(bus)`), and for the one-wire link the CPU clock
+(`OMNI_STM32_USART_HZ(bus)`, `OMNI_STM32_TIMER_HZ(bus)`), and for the one-wire and serial links the CPU clock
 (`OMNI_STM32_CPU_HZ`), enables the vectors it uses at the
 priorities it chooses, and calls `omni_stm32_uart_irq()`, `omni_stm32_timer_irq()` and
 `omni_stm32_dma_irq()` from them.  On H7 the DShot and ESC bootloader buffers must be in memory
@@ -246,7 +283,8 @@ motors at zero throttle, linked at `0x08020000` to sit after µBL.
 
 `OMNI_CONFIG_HEADER` names a header included first by every file.  Protocols can be left out
 (`OMNI_PULSE`, `OMNI_DSHOT`, `OMNI_SBUS`, `OMNI_CRSF`, `OMNI_IBUS`, `OMNI_DSM`, `OMNI_SRXL2`,
-`OMNI_ESC_TELEM`), as can the ESC bootloader link (`OMNI_ESC_BOOT`), the detector (`OMNI_DETECT`)
+`OMNI_ESC_TELEM`), as can the ESC bootloader link (`OMNI_ESC_BOOT`), the ArduPilot bootloader
+protocol (`OMNI_AP_BOOT`), the detector (`OMNI_DETECT`)
 and the port layer (`OMNI_PORTS`, leaving the codecs alone).  Sizes: `OMNI_MAX_CHANNELS` (32),
 `OMNI_RX_RING` (128 bytes), `OMNI_EDGE_RING` (64 edges), `OMNI_EVENT_QUEUE` (8), `OMNI_TX_BUFFER`
 (80), `OMNI_ESC_BOOT_CHUNK` (64 bytes per bootloader read); timing:
@@ -279,7 +317,7 @@ the HAL; 2.8 KB of RAM per port with the default rings.
 
 - Only DShot and the ESC bootloader link have run on hardware (H7).
 - The ESC bootloader's write and erase, and the USART and DMA link, have not run on hardware yet;
-  reading has, bit-banged.
+  reading has, bit-banged.  Nor has the ArduPilot bootloader protocol or the serial link under it.
 - DShot output by DMA is H7 only; F0, F3 and F4 report `OMNI_E_UNSUPPORTED`.  TIM4_CH4 has no
   capture/compare DMA request, so it cannot carry DShot.
 - The ESC side of bidirectional DShot (sending eRPM replies) is not wired to the HAL.

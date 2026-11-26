@@ -540,3 +540,198 @@ int host_onewire_sent(int k, uint8_t* out)
 int host_onewire_sends(void) { return ow.sends; }
 int host_onewire_max_sent(void) { return ow.max_ntx; }
 uint32_t host_onewire_baud(void) { return ow.baud; }
+
+/* ---- A model of the ArduPilot (PX4) bootloader, for host_link_emulate() ------------------------ *
+ * Written from the protocol as src/ap_boot.h describes it: commands parsed as they arrive, each
+ * answered with its data, INSYNC and a status.  Flash programs only clear bits, and PROG_MULTI
+ * reads back what it wrote (FAILED when it does not match).  The image's first 32 bytes are held
+ * back until BOOT, as ArduPilot's bootloader does; GET_CRC counts them as written. */
+
+#define AP_FLASH (1U << 20)
+
+static struct {
+    int on, booted, deaf;              /* deaf: GET_SYNCs to ignore, as before a reset finishes */
+    uint32_t bl_rev, board_id, board_rev, fw_size;
+    uint8_t flash[AP_FLASH];
+    uint8_t stuck[AP_FLASH];
+    uint8_t first[32];
+    int first_held;
+    uint32_t address;
+    uint8_t cmd[260];
+    int cmd_n;
+    uint8_t out[300];
+    int out_n;
+    int erases, programs, max_ntx, exchanges;
+    uint32_t last_baud;
+} ap;
+
+static void ap_put(uint8_t b)
+{
+    if (ap.out_n < (int)sizeof ap.out) ap.out[ap.out_n++] = b;
+}
+
+static void ap_status(uint8_t status)
+{
+    ap_put(0x12);
+    ap_put(status);
+    ap.cmd_n = 0;
+}
+
+static void ap_word(uint32_t v)
+{
+    for (int i = 0; i < 4; i++) ap_put((uint8_t)(v >> (8 * i)));
+}
+
+static uint32_t ap_crc(void)
+{
+    uint8_t first[32];
+    memcpy(first, ap.flash, 32);
+    if (ap.first_held) memcpy(ap.flash, ap.first, 32);
+    uint32_t crc = 0;
+    for (uint32_t i = 0; i < ap.fw_size; i++) {
+        crc ^= (uint8_t)(ap.flash[i] | ap.stuck[i]);
+        for (int b = 0; b < 8; b++) crc = (crc & 1U) ? (crc >> 1) ^ 0xEDB88320U : crc >> 1;
+    }
+    memcpy(ap.flash, first, 32);
+    return crc;
+}
+
+/* The command so far is complete: how many bytes it needs, given its opcode and count. */
+static int ap_need(void)
+{
+    switch (ap.cmd[0]) {
+    case 0x22: case 0x2D: return 3;
+    case 0x27: return ap.cmd_n < 2 ? 2 : ap.cmd[1] + 3;
+    case 0x2B: case 0x33: return 6;
+    default: return 2;
+    }
+}
+
+static void ap_command(void)
+{
+    const int n = ap.cmd_n;
+    if (ap.cmd[n - 1] != 0x20) {
+        ap_status(0x13);
+        return;
+    }
+    switch (ap.cmd[0]) {
+    case 0x21:
+        if (ap.deaf > 0) {
+            ap.deaf--;
+            ap.cmd_n = 0;
+            return;
+        }
+        ap_status(0x10);
+        return;
+    case 0x22: {
+        const uint8_t p = ap.cmd[1];
+        if (p < 1 || p > 4) {
+            ap_status(0x13);
+            return;
+        }
+        ap_word(p == 1 ? ap.bl_rev : p == 2 ? ap.board_id : p == 3 ? ap.board_rev : ap.fw_size);
+        ap_status(0x10);
+        return;
+    }
+    case 0x23: case 0x40:
+        memset(ap.flash, 0xFF, ap.fw_size);
+        memset(ap.first, 0xFF, sizeof ap.first);
+        ap.first_held = 0;
+        ap.address = 0;
+        ap.erases++;
+        ap_status(0x10);
+        return;
+    case 0x27: {
+        const uint32_t k = ap.cmd[1];
+        const uint8_t* d = ap.cmd + 2;
+        if (k % 4U != 0U || ap.address + k > ap.fw_size) {
+            ap_status(0x13);
+            return;
+        }
+        int ok = 1;
+        for (uint32_t i = 0; i < k; i++) {
+            const uint32_t a = ap.address + i;
+            if (a < 32U) {                 /* held back: written at BOOT */
+                ap.first[a] = d[i];
+                ap.first_held = 1;
+                continue;
+            }
+            ap.flash[a] &= d[i];
+            if ((uint8_t)(ap.flash[a] | ap.stuck[a]) != d[i] && !ap.stuck[a]) ok = 0;
+        }
+        ap.address += k;
+        ap.programs++;
+        ap_status(ok ? 0x10 : 0x11);
+        return;
+    }
+    case 0x29:
+        ap_word(ap_crc());
+        ap_status(0x10);
+        return;
+    case 0x30:
+        if (ap.first_held) memcpy(ap.flash, ap.first, 32);
+        ap.first_held = 0;
+        ap.booted = 1;
+        ap_status(0x10);
+        return;
+    default:
+        ap_status(0x13);
+    }
+}
+
+static void ap_byte(uint8_t b)
+{
+    if (ap.booted) return;
+    if (ap.cmd_n < (int)sizeof ap.cmd) ap.cmd[ap.cmd_n++] = b;
+    if (ap.cmd_n >= ap_need()) ap_command();
+}
+
+int omni_hal_link_attach(const omni_port_hw_t* hw)
+{
+    return hw->tx_pin == OMNI_NO_PIN || hw->rx_pin == OMNI_NO_PIN ? OMNI_E_UNSUPPORTED : OMNI_OK;
+}
+
+void omni_hal_link_release(const omni_port_hw_t* hw) { (void)hw; }
+
+int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+{
+    (void)hw;
+    (void)first_us;
+    (void)gap_us;
+    *received = 0;
+    ap.last_baud = baud;
+    ap.exchanges++;
+    if (ntx > ap.max_ntx) ap.max_ntx = ntx;
+    if (!ap.on) return OMNI_OK;
+    ap.out_n = 0;
+    for (uint16_t i = 0; i < ntx; i++) ap_byte(tx[i]);
+    const uint16_t n = ap.out_n < max_rx ? (uint16_t)ap.out_n : max_rx;
+    memcpy(rx, ap.out, n);
+    *received = n;
+    return OMNI_OK;
+}
+
+/* From now on the link is an ArduPilot bootloader, flash erased, deaf to the first deaf syncs. */
+void host_link_emulate(uint32_t board_id, uint32_t fw_size, int deaf)
+{
+    memset(&ap, 0, sizeof ap);
+    memset(ap.flash, 0xFF, sizeof ap.flash);
+    ap.on = 1;
+    ap.bl_rev = 5;
+    ap.board_id = board_id;
+    ap.board_rev = 0;
+    ap.fw_size = fw_size < AP_FLASH ? fw_size : AP_FLASH;
+    ap.deaf = deaf;
+}
+
+void host_link_off(void) { memset(&ap, 0, sizeof ap); }
+void host_link_flash_get(uint32_t at, uint8_t* out, int n) { memcpy(out, ap.flash + at, (size_t)n); }
+void host_link_flash_set(uint32_t at, const uint8_t* data, int n) { memcpy(ap.flash + at, data, (size_t)n); }
+void host_link_stuck(uint32_t at, uint8_t bits) { ap.stuck[at] = bits; }
+int host_link_booted(void) { return ap.booted; }
+int host_link_erases(void) { return ap.erases; }
+int host_link_programs(void) { return ap.programs; }
+int host_link_max_sent(void) { return ap.max_ntx; }
+int host_link_exchanges(void) { return ap.exchanges; }
+uint32_t host_link_baud(void) { return ap.last_baud; }

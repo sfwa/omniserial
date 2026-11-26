@@ -8,7 +8,7 @@ import unittest
 import omni
 
 FLAGS = ['OMNI_PULSE', 'OMNI_DSHOT', 'OMNI_SBUS', 'OMNI_CRSF', 'OMNI_IBUS', 'OMNI_DSM', 'OMNI_SRXL2',
-         'OMNI_ESC_TELEM', 'OMNI_ESC_BOOT', 'OMNI_PORTS', 'OMNI_DETECT']
+         'OMNI_ESC_TELEM', 'OMNI_ESC_BOOT', 'OMNI_AP_BOOT', 'OMNI_PORTS', 'OMNI_DETECT']
 
 
 def compile_all(defines, extra=()):

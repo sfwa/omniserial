@@ -47,6 +47,12 @@
 #define OMNI_ESC_BOOT 1
 #endif
 
+/* The ArduPilot (PX4) bootloader protocol (src/ap_boot.c): its codec, and with OMNI_PORTS its
+ * sessions, which need the HAL's serial link operations (src/omni_hal.h). */
+#ifndef OMNI_AP_BOOT
+#define OMNI_AP_BOOT 1
+#endif
+
 /* ---- Layers ------------------------------------------------------------------------------- */
 
 #ifndef OMNI_DETECT
