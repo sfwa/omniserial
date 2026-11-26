@@ -49,6 +49,22 @@ uint16_t omni_esc_boot_page(const omni_esc_boot_info_t* info)
     return omni_esc_boot_is_arm(info) ? (uint16_t)OMNI_ESC_BOOT_PAGE_ARM : (uint16_t)OMNI_ESC_BOOT_PAGE;
 }
 
+unsigned omni_esc_boot_shift(const omni_esc_boot_info_t* info)
+{
+    const unsigned size = omni_esc_boot_is_arm(info) ? info->signature >> 8 : 0U;
+    return size == 0x2BU || size == 0x16U ? 2U : 0U;
+}
+
+uint32_t omni_esc_boot_am32_settings(const omni_esc_boot_info_t* info)
+{
+    switch (omni_esc_boot_is_arm(info) ? info->signature >> 8 : 0U) {
+    case 0x1FU: return 0x7C00UL;
+    case 0x35U: return 0xF800UL;
+    case 0x2BU: return 0x1F800UL;
+    default: return 0;
+    }
+}
+
 uint16_t omni_esc_boot_address_message(uint16_t address, uint8_t out[6])
 {
     out[0] = 0xFF;
@@ -168,29 +184,44 @@ int omni_esc_boot_connect(const omni_port_hw_t* hw, omni_esc_boot_info_t* info)
     return r != OMNI_OK ? r : omni_esc_boot_info(rx, got, info);
 }
 
-int omni_esc_boot_read(const omni_port_hw_t* hw, uint16_t address, uint8_t* out, uint32_t n)
+/* A byte offset the bootloader can be sent: a multiple of 4 when it shifts addresses, and with
+ * address + n within the 16-bit address's reach. */
+static int reachable(const omni_esc_boot_info_t* info, uint32_t address, uint32_t n)
 {
-    if (!hw || !out || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
+    const unsigned shift = omni_esc_boot_shift(info);
+    return address % (1UL << shift) == 0U && address < (0x10000UL << shift) && n <= (0x10000UL << shift) - address;
+}
+
+static int set_offset(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address)
+{
+    return set_address(hw, (uint16_t)(address >> omni_esc_boot_shift(info)));
+}
+
+int omni_esc_boot_read(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address, uint8_t* out,
+                       uint32_t n)
+{
+    if (!hw || !out || !reachable(info, address, n)) return OMNI_E_ARGUMENT;
     uint8_t msg[6];
     uint8_t rx[OMNI_ESC_BOOT_CHUNK + 4];
     uint16_t got;
     while (n != 0U) {
         const uint16_t k = (uint16_t)(n < (uint32_t)OMNI_ESC_BOOT_CHUNK ? n : (uint32_t)OMNI_ESC_BOOT_CHUNK);
-        int r = set_address(hw, address);
+        int r = set_offset(hw, info, address);                     /* AM32 forgets it after a read */
         if (r == OMNI_OK) r = exchange(hw, msg, omni_esc_boot_read_message(k, msg), rx, (uint16_t)(k + 4U), &got);
         if (r == OMNI_OK) r = omni_esc_boot_read_reply(rx, got, k, out);
         if (r != OMNI_OK) return r;
-        address = (uint16_t)(address + k);
+        address += k;
         out += k;
         n -= k;
     }
     return OMNI_OK;
 }
-int omni_esc_boot_erase(const omni_port_hw_t* hw, uint16_t address)
+
+int omni_esc_boot_erase(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address)
 {
-    if (!hw) return OMNI_E_ARGUMENT;
+    if (!hw || !reachable(info, address, 0)) return OMNI_E_ARGUMENT;
     uint8_t msg[4];
-    int r = set_address(hw, address);
+    int r = set_offset(hw, info, address);
     if (r == OMNI_OK) r = command(hw, msg, omni_esc_boot_erase_message(msg), ERASE_US);
     return r;
 }
@@ -215,51 +246,54 @@ static int fill_buffer(const omni_port_hw_t* hw, const uint8_t* data, uint16_t n
     return command(hw, msg, 2, FIRST_US);
 }
 
-int omni_esc_boot_write(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n)
+int omni_esc_boot_write(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address,
+                        const uint8_t* data, uint32_t n)
 {
-    if (!hw || !data || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
+    if (!hw || !data || !reachable(info, address, n)) return OMNI_E_ARGUMENT;
     uint8_t msg[4];
     while (n != 0U) {
         const uint16_t k = (uint16_t)(n < (uint32_t)OMNI_ESC_BOOT_CHUNK ? n : (uint32_t)OMNI_ESC_BOOT_CHUNK);
-        int r = set_address(hw, address);                           /* first: it overwrites the count */
+        int r = set_offset(hw, info, address);                     /* first: it overwrites the count */
         if (r == OMNI_OK) r = fill_buffer(hw, data, k);
         if (r == OMNI_OK) r = command(hw, msg, omni_esc_boot_program_message(msg), PROGRAM_US);
         if (r != OMNI_OK) return r;
-        address = (uint16_t)(address + k);
+        address += k;
         data += k;
         n -= k;
     }
     return OMNI_OK;
 }
 
-int omni_esc_boot_verify(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n)
+int omni_esc_boot_verify(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address,
+                         const uint8_t* data, uint32_t n)
 {
-    if (!hw || !data || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
+    if (!hw || !data || !reachable(info, address, n)) return OMNI_E_ARGUMENT;
     uint8_t got[OMNI_ESC_BOOT_CHUNK];
     while (n != 0U) {
         const uint16_t k = (uint16_t)(n < (uint32_t)OMNI_ESC_BOOT_CHUNK ? n : (uint32_t)OMNI_ESC_BOOT_CHUNK);
-        const int r = omni_esc_boot_read(hw, address, got, k);
+        const int r = omni_esc_boot_read(hw, info, address, got, k);
         if (r != OMNI_OK) return r;
         for (uint16_t i = 0; i < k; i++) {
             if (got[i] != data[i]) return OMNI_E_VERIFY;
         }
-        address = (uint16_t)(address + k);
+        address += k;
         data += k;
         n -= k;
     }
     return OMNI_OK;
 }
 
-int omni_esc_boot_flash(const omni_port_hw_t* hw, uint16_t page, uint16_t address, const uint8_t* data,
-                        uint32_t n)
+int omni_esc_boot_flash(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint16_t page, uint32_t address,
+                        const uint8_t* data, uint32_t n)
 {
-    if (!hw || !data || page == 0U || address % page != 0U || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
+    if (page == 0U) page = omni_esc_boot_page(info);
+    if (!hw || !data || address % page != 0U || !reachable(info, address, n)) return OMNI_E_ARGUMENT;
     for (uint32_t at = address; at < address + n; at += page) {
-        const int r = omni_esc_boot_erase(hw, (uint16_t)at);
+        const int r = omni_esc_boot_erase(hw, info, at);
         if (r != OMNI_OK) return r;
     }
-    const int r = omni_esc_boot_write(hw, address, data, n);
-    return r != OMNI_OK ? r : omni_esc_boot_verify(hw, address, data, n);
+    const int r = omni_esc_boot_write(hw, info, address, data, n);
+    return r != OMNI_OK ? r : omni_esc_boot_verify(hw, info, address, data, n);
 }
 
 /* The restart message is four zero bytes, and so is any run of them: whatever the bootloader was

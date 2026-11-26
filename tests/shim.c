@@ -313,27 +313,46 @@ int t_esc_info(const uint8_t* reply, int n, uint32_t out[7])
 
 static omni_port_hw_t esc_hw;
 
+/* The info of the last connect, which the sessions below are given; t_esc_forget() clears it. */
+static omni_esc_boot_info_t esc_info;
+void t_esc_forget(void) { memset(&esc_info, 0, sizeof esc_info); }
+
 int t_esc_connect(uint32_t out[7])
 {
-    omni_esc_boot_info_t info;
-    const int r = omni_esc_boot_connect(&esc_hw, &info);
-    if (r == OMNI_OK) info_out(&info, out);
+    const int r = omni_esc_boot_connect(&esc_hw, &esc_info);
+    if (r == OMNI_OK) info_out(&esc_info, out);
     return r;
 }
 
-int t_esc_read(uint16_t address, uint8_t* out, uint32_t n) { return omni_esc_boot_read(&esc_hw, address, out, n); }
+int t_esc_read(uint32_t address, uint8_t* out, uint32_t n) { return omni_esc_boot_read(&esc_hw, &esc_info, address, out, n); }
 int t_esc_buffer_message(uint16_t n, uint8_t* out) { return omni_esc_boot_buffer_message(n, out); }
 int t_esc_program_message(uint8_t* out) { return omni_esc_boot_program_message(out); }
 int t_esc_erase_message(uint8_t* out) { return omni_esc_boot_erase_message(out); }
-int t_esc_erase(uint16_t address) { return omni_esc_boot_erase(&esc_hw, address); }
-int t_esc_write(uint16_t address, const uint8_t* data, uint32_t n) { return omni_esc_boot_write(&esc_hw, address, data, n); }
-int t_esc_verify(uint16_t address, const uint8_t* data, uint32_t n) { return omni_esc_boot_verify(&esc_hw, address, data, n); }
-int t_esc_flash(uint16_t page, uint16_t address, const uint8_t* data, uint32_t n)
+int t_esc_erase(uint32_t address) { return omni_esc_boot_erase(&esc_hw, &esc_info, address); }
+int t_esc_write(uint32_t address, const uint8_t* data, uint32_t n)
 {
-    return omni_esc_boot_flash(&esc_hw, page, address, data, n);
+    return omni_esc_boot_write(&esc_hw, &esc_info, address, data, n);
+}
+int t_esc_verify(uint32_t address, const uint8_t* data, uint32_t n)
+{
+    return omni_esc_boot_verify(&esc_hw, &esc_info, address, data, n);
+}
+int t_esc_flash(uint16_t page, uint32_t address, const uint8_t* data, uint32_t n)
+{
+    return omni_esc_boot_flash(&esc_hw, &esc_info, page, address, data, n);
 }
 int t_esc_page(uint16_t signature)
 {
     omni_esc_boot_info_t info = {.signature = signature};
     return omni_esc_boot_page(&info);
+}
+int t_esc_shift(uint16_t signature)
+{
+    omni_esc_boot_info_t info = {.signature = signature};
+    return (int)omni_esc_boot_shift(&info);
+}
+uint32_t t_esc_am32_settings(uint16_t signature)
+{
+    omni_esc_boot_info_t info = {.signature = signature};
+    return omni_esc_boot_am32_settings(&info);
 }

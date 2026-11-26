@@ -230,14 +230,18 @@ static struct {
     int on;
     enum { BL_SIGN, BL_SIGN_CRC, BL_COMMAND, BL_DATA, BL_DATA_CRC, BL_RUNNING } state;
     uint16_t boot_start, signature;
-    uint32_t page;                         /* what an erase clears */
-    int arm;                               /* AM32's: bootloader below 0x1000, erase on a page start */
-    uint8_t flash[0x10000];
-    uint8_t stuck[0x10000];                /* bits that read 1 whatever is programmed */
+    uint32_t page;                         /* the MCU's flash page */
+    int arm;                               /* AM32's behaviour: see bl_arm_command() */
+    unsigned shift, align;
+    uint32_t settings;
+    int addressed;                         /* AM32: an address set since the last read */
+    uint8_t flash[0x20000];
+    uint8_t stuck[0x20000];                /* bits that read 1 whatever is programmed */
     uint8_t msg[6];
     int msg_n, sign_n, data_n;
     uint8_t xram[256];
-    uint16_t dptr, count;
+    uint32_t dptr;
+    uint16_t count;
     uint16_t crc;                          /* over the bytes of the message being received */
     uint8_t out[300];
     int out_n;
@@ -264,8 +268,71 @@ static void bl_main(uint8_t reply)
     bl.crc = 0;
 }
 
+/* The same commands as AM32's bootloader takes them (written from how it behaves, not its code):
+ * addresses shifted by bl.shift, those below 0x400 refused but for 0x20 (the settings); an erase
+ * acknowledged that erases nothing, a program erasing the page it starts on; nothing written below
+ * 0x1000; programs whole bl.align-byte units; byte 2 of the settings its own version; and an
+ * address forgotten after each read. */
+static void bl_arm_command(void)
+{
+    const uint8_t cmd = bl.msg[0], param = bl.msg[1];
+    const uint16_t word = (uint16_t)(bl.msg[2] << 8 | bl.msg[3]);
+    if (cmd == 0xFF) {
+        if (word == 0x20U) {
+            bl.dptr = bl.settings;
+        } else if (word < 0x400U) {
+            bl_main(0xC1);
+            return;
+        } else {
+            bl.dptr = (uint32_t)word << bl.shift;
+        }
+        bl.addressed = 1;
+        bl_main(0x30);
+    } else if (cmd == 0xFE) {
+        bl.count = word;
+        bl.data_n = 0;
+        bl.crc = 0;
+        bl.state = bl.count ? BL_DATA : BL_DATA_CRC;
+    } else if (cmd == 0x00) {
+        bl.state = param == 0 ? BL_SIGN : BL_RUNNING;
+        bl.sign_n = 0;
+        bl.crc = 0;
+    } else if (cmd == 0x02) {
+        bl.erases++;
+        bl_main(bl.dptr < 0x1000U ? 0xC1 : 0x30);
+    } else if (cmd == 0x01) {
+        if (bl.dptr < 0x1000U || bl.dptr % bl.align != 0U || bl.count % bl.align != 0U ||
+            bl.dptr + bl.count > sizeof bl.flash) {
+            bl_main(0xC1);
+            return;
+        }
+        if (bl.dptr % bl.page == 0U) memset(bl.flash + bl.dptr, 0xFF, bl.page);
+        if (bl.dptr == bl.settings && bl.count > 2U) bl.xram[2] = 0x0B;
+        for (unsigned i = 0; i < bl.count; i++) bl.flash[bl.dptr + i] &= bl.xram[i & 0xFFU];
+        bl.programs++;
+        bl_main(0x30);
+    } else if (cmd == 0x03 && bl.addressed && bl.dptr + (param ? param : 256U) <= sizeof bl.flash) {
+        uint16_t c = 0;
+        for (unsigned i = 0; i < (param ? param : 256U); i++) {
+            const uint8_t b = (uint8_t)(bl.flash[bl.dptr + i] | bl.stuck[bl.dptr + i]);
+            bl_put(b);
+            c = crc_a001(c, b);
+        }
+        bl_put((uint8_t)(c & 0xFFU));
+        bl_put((uint8_t)(c >> 8));
+        bl.addressed = 0;
+        bl_main(0x30);
+    } else {
+        bl_main(0xC1);
+    }
+}
+
 static void bl_command(void)
 {
+    if (bl.arm) {
+        bl_arm_command();
+        return;
+    }
     const uint8_t cmd = bl.msg[0], param = bl.msg[1];
     const uint16_t word = (uint16_t)(bl.msg[2] << 8 | bl.msg[3]);
     if (cmd == 0xFF) {                     /* set address (and, as the original does, the count) */
@@ -285,18 +352,13 @@ static void bl_command(void)
             bl.state = BL_RUNNING;
         }
     } else if (cmd == 0x01 || cmd == 0x02) {
-        if (bl.arm ? bl.dptr < 0x1000U : bl.dptr >= bl.boot_start) {
+        if (bl.dptr >= bl.boot_start) {
             bl_main(0xC5);
             return;
         }
         if (cmd == 0x02) {
-            memset(bl.flash + (bl.dptr & ~(bl.page - 1U)), 0xFF, bl.page);
+            memset(bl.flash + (bl.dptr & ~0x1FFU), 0xFF, 0x200);
             bl.erases++;
-        } else if (bl.arm) {               /* AM32's save_flash_nolib(): erase on a page's first byte */
-            if (bl.dptr % bl.page == 0U) memset(bl.flash + bl.dptr, 0xFF, bl.page);
-            for (unsigned i = 0; i < bl.count && bl.dptr + i < 0x10000U; i++) bl.flash[bl.dptr + i] &= bl.xram[i & 0xFFU];
-            bl.dptr = (uint16_t)(bl.dptr + bl.count);
-            bl.programs++;
         } else {
             for (unsigned i = 0; i < bl.count; i++, bl.dptr++) {
                 if ((bl.dptr >> 8) >= (bl.boot_start >> 8)) continue;   /* skipped, not written */
@@ -350,9 +412,9 @@ static void bl_byte(uint8_t b)
             bl.crc = 0;
             return;
         }
-        bl_put('4'), bl_put('7'), bl_put('1'), bl_put('d');
+        bl_put('4'), bl_put('7'), bl_put('1'), bl_put(bl.arm ? 0x00 : 'd');   /* AM32: its pin code */
         bl_put((uint8_t)(bl.signature >> 8)), bl_put((uint8_t)(bl.signature & 0xFFU));
-        bl_put(6), bl_put(1);
+        bl_put(6), bl_put(bl.arm ? 3 : 1);                                    /* AM32: protocol version */
         bl_main(0x30);
         return;
     case BL_COMMAND: {
@@ -395,16 +457,20 @@ void host_onewire_emulate(uint16_t signature, uint16_t boot_start)
     bl.page = 0x200;
 }
 
-/* The same as an ARM (AM32) bootloader: its own pages the first 4 KB, flash pages of page bytes. */
-void host_onewire_emulate_arm(uint16_t signature, uint16_t page)
+/* The same as an AM32 bootloader on an ARM ESC with flash size code size (0x1F 32 KB, 0x35 64 KB,
+ * 0x2B 128 KB) and MCU flash pages of page bytes, programmed align bytes at a time. */
+void host_onewire_emulate_arm(uint8_t size, uint16_t page, uint8_t align)
 {
-    host_onewire_emulate(signature, 0);
+    host_onewire_emulate((uint16_t)(size << 8 | 0x06U), 0);
     bl.arm = 1;
     bl.page = page;
+    bl.align = align;
+    bl.shift = size == 0x2BU ? 2U : 0U;
+    bl.settings = size == 0x1FU ? 0x7C00U : size == 0x35U ? 0xF800U : 0x1F800U;
 }
 
-void host_onewire_flash_set(uint16_t address, const uint8_t* data, int n) { memcpy(bl.flash + address, data, (size_t)n); }
-void host_onewire_flash_get(uint16_t address, uint8_t* out, int n) { memcpy(out, bl.flash + address, (size_t)n); }
+void host_onewire_flash_set(uint32_t address, const uint8_t* data, int n) { memcpy(bl.flash + address, data, (size_t)n); }
+void host_onewire_flash_get(uint32_t address, uint8_t* out, int n) { memcpy(out, bl.flash + address, (size_t)n); }
 void host_onewire_stuck(uint16_t address, uint8_t bits) { bl.stuck[address] = bits; }
 /* 0 identifying, 1 command loop, 2 running the firmware; erases and programs so far */
 int host_onewire_state(void) { return bl.state == BL_RUNNING ? 2 : bl.state == BL_SIGN || bl.state == BL_SIGN_CRC ? 0 : 1; }

@@ -2,9 +2,9 @@
  * The BLHeli bootloader on an ESC's signal line: the loader BLHeli_S and Bluejay ESCs (SiLabs EFM8)
  * keep, which BLHeliSuite and ESC Configurator reach through a flight controller's 4-way
  * interface.  BLHeli_32 and AM32 ESCs (ARM: STM32F0/G0/G4/L4, AT32F4, GD32E230 and others) keep
- * bootloaders that speak the same protocol; Betaflight's 4-way interface drives them with the same
- * commands (its imARM_BLB mode).  It speaks 19200 baud, 8N1, half duplex on the motor signal wire, idle high.  A
- * Bluejay ESC enters it when its signal line has idled high for about 150 ms without DShot (at
+ * bootloaders that speak the same protocol, and flight controllers' 4-way interfaces drive them
+ * with the same commands.  It speaks 19200 baud, 8N1, half duplex on the motor signal wire, idle
+ * high.  A Bluejay ESC enters it when its signal line has idled high for about 150 ms without DShot (at
  * power-up with the output undriven, or after the flight controller stops sending), and stays
  * there until DShot returns.
  *
@@ -27,13 +27,23 @@
  * written.  The bootloader refuses to erase or program its own pages (OMNI_ESC_BOOT_ERROR_PROG):
  * from 0x1C00 on 8 KB EFM8BB21 parts, from 0xF000 on EFM8BB51.
  *
- * On ARM ESCs addresses are offsets into flash (0x08000000 on STM32), and the flash page an erase
- * clears is the MCU's: 1 KB on STM32F0, AT32F421 and GD32E230, 2 KB on STM32G0, G4 and L4, 256
- * bytes on CH32V203.  The connect reply's signature marks an ARM ESC (low byte 0x06) and, in its
- * high byte, the flash size (AM32: 0x1F 32 KB, 0x35 64 KB, 0x2B 128 KB), but not the page size.
- * AM32 keeps its bootloader in the first 4 KB (the firmware starts at 0x1000) and also erases a
- * page when a program starts on that page's first byte.  Its settings are 0x7C00 on 32 KB parts,
- * 0xF800 on 64 KB parts; on 128 KB parts they are at 0x1F800, out of reach of 16-bit addresses.
+ * On ARM ESCs addresses are offsets into flash (from 0x08000000 on STM32).  The connect reply's
+ * signature marks an ARM ESC (low byte 0x06) and, in its high byte, a flash size code (AM32: 0x1F
+ * 32 KB, 0x35 64 KB, 0x2B 128 KB; 0x15 and 0x16 on NXP parts); AM32 puts its pin code where EFM8
+ * has the revision letter, and its protocol version where EFM8 has the page count.  The flash page
+ * is the MCU's: 1 KB on STM32F0, AT32F421 and GD32E230, 2 KB on STM32G0, G4 and L4, 256 bytes on
+ * CH32V203; the signature does not say which.
+ *
+ * What AM32's bootloader does differently (its protocol version 3, the reply's pages byte):
+ *   - its erase command is acknowledged but erases nothing: it erases a page when a program starts
+ *     on that page's first byte, so flash is written in order from a page boundary;
+ *   - on 128 KB parts (size codes 0x2B, 0x16) it takes addresses shifted right by 2, which is how
+ *     a 16-bit address reaches their settings at 0x1F800 (omni_esc_boot_shift());
+ *   - it refuses (0xC1) addresses below 0x400, other than its own magic values, and programs below
+ *     the firmware's start (0x1000, or 0x4000 on DroneCAN builds);
+ *   - programs are whole 16-bit words on F0 parts, whole 8-byte double words on G0;
+ *   - a program starting at the settings replaces their byte 2 (the bootloader's version) with its
+ *     own, so that byte is to be written back as read.
  *
  * The ESC's settings (BLHeli_S's and Bluejay's "EEPROM") are a flash page of their own: 0x1A00 on
  * EFM8BB21, 0x3000 for Bluejay on EFM8BB51.  Configuring an ESC is reading that page, changing it
@@ -78,6 +88,12 @@ int omni_esc_boot_is_arm(const omni_esc_boot_info_t* info);
  * else OMNI_ESC_BOOT_PAGE.  ARM MCUs with 2 KB pages are not told apart by the signature; see
  * omni_esc_boot_flash() for why 1 KB still works on them, and pass 256 for CH32V203. */
 uint16_t omni_esc_boot_page(const omni_esc_boot_info_t* info);
+/* How far the bootloader shifts the addresses it is sent: 2 for an ARM ESC with size code 0x2B or
+ * 0x16 (128 KB), else 0.  The sessions take byte offsets and do the shifting. */
+unsigned omni_esc_boot_shift(const omni_esc_boot_info_t* info);
+/* Where AM32 keeps its settings for this ESC's size code (0x7C00, 0xF800 or 0x1F800); 0 if not
+ * known. */
+uint32_t omni_esc_boot_am32_settings(const omni_esc_boot_info_t* info);
 /* Set the flash address of the next read; the reply is the acknowledgement alone. */
 uint16_t omni_esc_boot_address_message(uint16_t address, uint8_t out[6]);
 /* Read n bytes (1 to 256) from the address set; 0 (nothing built) outside that. */
@@ -104,25 +120,34 @@ int omni_esc_boot_read_reply(const uint8_t* reply, uint16_t reply_n, uint16_t n,
 /* On hw's signal pin, attached (omni_hal_onewire_attach()) with its port stopped.  OMNI_E_TIMEOUT
  * when nothing answers; OMNI_E_RANGE for an answer that is not the expected one. */
 int omni_esc_boot_connect(const omni_port_hw_t* hw, omni_esc_boot_info_t* info);
-/* n bytes of flash from address, in exchanges of OMNI_ESC_BOOT_CHUNK bytes; after a connect. */
-int omni_esc_boot_read(const omni_port_hw_t* hw, uint16_t address, uint8_t* out, uint32_t n);
-/* Erase the flash page holding address (the MCU's page: see above).  OMNI_E_RANGE when the
- * bootloader refuses (its own pages). */
-int omni_esc_boot_erase(const omni_port_hw_t* hw, uint16_t address);
+
+/* The sessions below come after a connect, and take the info it filled in (NULL: an EFM8 ESC) and
+ * addresses as byte offsets into flash.  OMNI_E_ARGUMENT for an address the bootloader cannot be
+ * sent (beyond its 16-bit reach, or not a multiple of 4 when it shifts addresses); OMNI_E_RANGE
+ * when it refuses one. */
+
+/* n bytes of flash from address, in exchanges of OMNI_ESC_BOOT_CHUNK bytes. */
+int omni_esc_boot_read(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address, uint8_t* out,
+                       uint32_t n);
+/* Erase the flash page holding address (the MCU's page: see above; AM32 erases nothing). */
+int omni_esc_boot_erase(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address);
 /* Program n bytes to flash from address, in pieces of up to OMNI_ESC_BOOT_CHUNK; the flash there
  * must be erased (programming only clears bits).  Not read back: see omni_esc_boot_verify(). */
-int omni_esc_boot_write(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n);
+int omni_esc_boot_write(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address,
+                        const uint8_t* data, uint32_t n);
 /* Read n bytes from address and compare them with data: OMNI_E_VERIFY if they differ. */
-int omni_esc_boot_verify(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n);
+int omni_esc_boot_verify(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint32_t address,
+                         const uint8_t* data, uint32_t n);
 /* Replace flash from address with data: an erase every page bytes from address up to the end of
- * the data, then the data written, then read back.  page is omni_esc_boot_page() for the ESC
- * connected, or the MCU's page size.  Erasing everything before writing anything makes a page
- * smaller than the MCU's harmless (an erase repeats on a page nothing is written to yet), so
- * address must be on a boundary of the MCU's real page, not just of page; flash in the MCU's last
- * page that data does not reach is left erased (0xFF).  ARM MCUs program 2 or 8 bytes at a time:
- * give them n a multiple of 8.  OMNI_E_ARGUMENT for page 0 or an address off a page boundary. */
-int omni_esc_boot_flash(const omni_port_hw_t* hw, uint16_t page, uint16_t address, const uint8_t* data,
-                        uint32_t n);
+ * the data, then the data written in order, then read back.  page 0 is omni_esc_boot_page(info).
+ * Erasing everything before writing anything makes a page smaller than the MCU's harmless (an
+ * erase repeats on a page nothing is written to yet), and AM32's erase as it writes needs the data
+ * to start on a page; so address must be on a boundary of the MCU's real page, not just of page.
+ * Flash in the MCU's last page that data does not reach is left erased (0xFF).  ARM MCUs program 2
+ * or 8 bytes at a time: give them n a multiple of 8.  OMNI_E_ARGUMENT for an address off a page
+ * boundary. */
+int omni_esc_boot_flash(const omni_port_hw_t* hw, const omni_esc_boot_info_t* info, uint16_t page, uint32_t address,
+                        const uint8_t* data, uint32_t n);
 /* End a session: the bootloader restarts, and DShot frames will start the ESC's firmware again.
  * Sends a run of zero bytes, so that it also restarts a bootloader that stray edges (a line
  * measurement, a glitch) left in the middle of a command. */
