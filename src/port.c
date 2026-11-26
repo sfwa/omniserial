@@ -86,10 +86,11 @@ static uint8_t caps_of(const omni_port_hw_t* hw)
     return c;
 }
 
-/* Single wire on TX when there is no RX pin; receive only when there is no TX pin. */
-static uint8_t duplex_of(const omni_port_hw_t* hw)
+/* Without an RX pin: transmit only for a source, else single wire on TX; receive only when there
+ * is no TX pin. */
+static uint8_t duplex_of(const omni_port_hw_t* hw, uint8_t role)
 {
-    if (hw->rx_pin == OMNI_NO_PIN) return OMNI_HALF_DUPLEX;
+    if (hw->rx_pin == OMNI_NO_PIN) return role == OMNI_ROLE_SOURCE ? OMNI_TX : OMNI_HALF_DUPLEX;
     if (hw->tx_pin == OMNI_NO_PIN) return OMNI_RX;
     return OMNI_FULL_DUPLEX;
 }
@@ -211,6 +212,8 @@ static int listen_to(omni_port_t* p, uint8_t listen, uint8_t profile, uint32_t n
 {
     const omni_port_hw_t* hw = p->hw;
     if (p->listen == OMNI_LISTEN_UART && listen != OMNI_LISTEN_UART) omni_hal_uart_stop(hw);
+    /* Restarting or stopping the UART ends a transmission in flight: no tx_done() follows. */
+    if (p->listen == OMNI_LISTEN_UART) p->tx_finished = p->tx_started;
     if (p->listen == OMNI_LISTEN_EDGES) omni_hal_capture_stop(hw);
     discard_rx(p);
     p->listen = listen;
@@ -220,7 +223,7 @@ static int listen_to(omni_port_t* p, uint8_t listen, uint8_t profile, uint32_t n
     if (listen == OMNI_LISTEN_UART) {
         omni_uart_config_t c = omni_uart_profiles[profile];
         c.invert = (uint8_t)(c.invert ^ ((p->caps & OMNI_HW_INVERTED) ? 1U : 0U));
-        c.duplex = duplex_of(hw);
+        c.duplex = duplex_of(hw, p->cfg.role);
         r = omni_hal_uart_start(hw, &c);
         if (r == OMNI_OK) p->status.baud = c.baud;
     } else if (listen == OMNI_LISTEN_EDGES) {
@@ -448,6 +451,7 @@ static uint32_t detectable(const omni_port_hw_t* hw, const omni_port_config_t* c
 static int check(const omni_port_hw_t* hw, const omni_port_config_t* c, uint8_t caps)
 {
     if (c->role < OMNI_ROLE_RC_INPUT || c->role > OMNI_ROLE_SOURCE) return OMNI_E_ARGUMENT;
+    if (c->ibus_variant != OMNI_IBUS_14CH && c->ibus_variant != OMNI_IBUS_18CH) return OMNI_E_ARGUMENT;
     if (c->protocol == OMNI_PROTO_NONE) {
         if (c->role == OMNI_ROLE_ACTUATOR || c->role == OMNI_ROLE_SOURCE) return OMNI_E_ARGUMENT;
         if ((c->allowed & OMNI_PROTO_BIT(OMNI_PROTO_SRXL2)) && c->srxl2_policy == OMNI_SRXL2_DEVICE &&

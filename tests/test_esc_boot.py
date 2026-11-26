@@ -137,7 +137,10 @@ class Sessions(unittest.TestCase):
         L.host_onewire_reset()
         self.reply(b'\xc1')                                          # address refused
         self.assertEqual(L.t_esc_read(0x1A00, out, 64), omni.E_RANGE)
+        L.host_onewire_reset()
         self.assertEqual(L.t_esc_read(0xFFF0, out, 64), omni.E_ARGUMENT)   # past the 16-bit space
+        self.assertEqual(L.t_esc_read(1, out, 0xFFFFFFFF), omni.E_ARGUMENT)  # not wrapped round to 0
+        self.assertEqual(self.sent(), [])
 
 
 if __name__ == '__main__':

@@ -26,6 +26,7 @@
  *     Route the pins to the USART and start it as cfg says: baud, eight data bits, parity (the
  *     USART's nine-bit word when there is one), stop bits, pin-level inversion of RX and TX.
  *     cfg->duplex: OMNI_RX receives on hw->rx_pin (or hw->tx_pin when there is no RX pin);
+ *     OMNI_TX transmits on hw->tx_pin, push-pull, with the receiver off;
  *     OMNI_HALF_DUPLEX is single-wire on hw->tx_pin, open drain with pull-up, receiver off while
  *     transmitting so that the port does not hear itself; OMNI_FULL_DUPLEX uses both pins.  May be
  *     called again on a started UART to change its configuration.  Every byte received from now

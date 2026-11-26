@@ -185,6 +185,20 @@ class Detection(unittest.TestCase):
         self.assertTrue(cmds)
         self.assertIn(cmds[-1][3], range(1000, 1007))
 
+    def test_configured_dshot_consumer_takes_the_rate(self):
+        p = self.rc_input(role=omni.ROLE_CONSUMER, protocol=omni.DSHOT)
+        line = Line(p)
+        edges = []
+        for k in range(300):         # a frame every 100 us: every poll ends one with the next's edge
+            edges += omni.dshot_edges(omni.dshot_frame(1000), 600, start_ns=k * 100000 + 3000)
+        line.edges(edges)
+        evs = run_line(p, line, 30)
+        self.assertIn(omni.EV_DSHOT, ev_types(evs))
+        self.assertEqual((p.status()['link'], p.status()['dshot_rate']), (omni.LINK_UP, 600))
+
+    def test_bad_ibus_variant_refused(self):
+        self.assertEqual(Port(ibus_variant=7).result, omni.E_ARGUMENT)
+
     def test_silence_stays_unknown(self):
         p = self.rc_input()
         events = []
@@ -567,6 +581,19 @@ class Resources(unittest.TestCase):
         self.assertEqual(p.L.t_send(0, b'', 0), omni.E_ARGUMENT)
         self.assertEqual(p.L.t_send(0, b'abc', 3), omni.OK)
         self.assertEqual(p.take_tx(), b'abc')
+
+    def test_tx_only_source(self):
+        p = Port(rx_pin=0, tx_pin=pin('C', 6, 7), timer=0, role=omni.ROLE_SOURCE, protocol=omni.SBUS)
+        self.assertEqual(p.result, omni.OK)
+        self.assertEqual(p.uart()['duplex'], omni.DUPLEX_TX)
+
+    def test_redetect_ends_a_send_in_flight(self):
+        p = Port(role=omni.ROLE_SOURCE, protocol=omni.SBUS)
+        self.assertEqual(p.L.t_send(0, b'abc', 3), omni.OK)        # no tx_done: still in flight
+        self.assertEqual(p.L.t_send(0, b'abc', 3), omni.E_BUSY)
+        p.L.t_redetect(0, 1)
+        p.poll(2)
+        self.assertEqual(p.L.t_send(0, b'abc', 3), omni.OK)
 
     def test_stop_releases_pwm(self):
         p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.PWM)

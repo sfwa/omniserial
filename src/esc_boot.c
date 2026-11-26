@@ -106,7 +106,7 @@ int omni_esc_boot_connect(const omni_port_hw_t* hw, omni_esc_boot_info_t* info)
 
 int omni_esc_boot_read(const omni_port_hw_t* hw, uint16_t address, uint8_t* out, uint32_t n)
 {
-    if (!hw || !out || (uint32_t)address + n > 0x10000UL) return OMNI_E_ARGUMENT;
+    if (!hw || !out || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
     uint8_t msg[6];
     uint8_t rx[OMNI_ESC_BOOT_CHUNK + 4];
     uint16_t got;

@@ -223,11 +223,12 @@ bool omni_detect_byte(omni_detect_t* d, uint8_t byte, uint8_t flags, uint32_t no
         omni_ibus_packet_t pk;
         const int kind = omni_ibus_parse(&d->ibus, byte, flags, &pk);
         if (kind == OMNI_IBUS_RC && active(d, OMNI_PROTO_IBUS_RC)) {
-            credit(d, OMNI_PROTO_IBUS_RC);
-            frame_checks(out, OMNI_FRAME_CHANNELS, OMNI_PROTO_IBUS_RC,
-                         OMNI_CHECK_FRAMING | OMNI_CHECK_SUM | OMNI_CHECK_LENGTH);
-            omni_ibus_rc_decode(d->ibus.buf, d->ibus_variant, &out->ch);
-            done = true;
+            if (omni_ibus_rc_decode(d->ibus.buf, d->ibus_variant, &out->ch) == OMNI_OK) {
+                credit(d, OMNI_PROTO_IBUS_RC);
+                frame_checks(out, OMNI_FRAME_CHANNELS, OMNI_PROTO_IBUS_RC,
+                             OMNI_CHECK_FRAMING | OMNI_CHECK_SUM | OMNI_CHECK_LENGTH);
+                done = true;
+            }
         } else if ((kind == OMNI_IBUS_POLL || kind == OMNI_IBUS_REPLY) && active(d, OMNI_PROTO_IBUS_TELEM)) {
             credit(d, OMNI_PROTO_IBUS_TELEM);
             frame_checks(out, kind == OMNI_IBUS_POLL ? OMNI_FRAME_IBUS_POLL : OMNI_FRAME_IBUS_REPLY,
@@ -352,7 +353,8 @@ bool omni_detect_edge(omni_detect_t* d, const omni_clock_t* c, const omni_edge_t
         omni_dshot_rx_frame_t f;
         if (omni_dshot_rx_edge(&d->dshot, c, e, &f) && f.checksum_ok) {
             const uint8_t p = f.inverted ? OMNI_PROTO_DSHOT_BIDIR : OMNI_PROTO_DSHOT;
-            if (!d->locked || d->dshot_rate == f.rate) {
+            /* A configured port takes its rate from the first valid frame. */
+            if (!d->locked || d->dshot_rate == 0U || d->dshot_rate == f.rate) {
                 credit(d, p);
                 if (!d->locked || d->protocol == p) {
                     d->dshot_rate = f.rate;

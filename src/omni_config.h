@@ -114,5 +114,8 @@
     (OMNI_EVENT_QUEUE & (OMNI_EVENT_QUEUE - 1))
 #error "OMNI_RX_RING, OMNI_EDGE_RING and OMNI_EVENT_QUEUE must be powers of two"
 #endif
+#if OMNI_EDGE_RING < 2
+#error "OMNI_EDGE_RING must hold at least two edges (overflow recovery queues two)"
+#endif
 
 #endif /* OMNI_CONFIG_H */

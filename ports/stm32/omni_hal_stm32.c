@@ -160,13 +160,16 @@ int omni_hal_uart_start(const omni_port_hw_t* hw, const omni_uart_config_t* cfg)
     s->port = (omni_port_t*)hw->user;
     s->base = u.base;
     s->tx_n = s->tx_i = 0;
-    s->half = hw->rx_pin == OMNI_NO_PIN;
+    const bool tx_only = cfg->duplex == OMNI_TX;
+    if (tx_only && hw->tx_pin == OMNI_NO_PIN) return OMNI_E_ARGUMENT;
+    /* Single wire: half duplex, or receiving on the TX pin when there is no RX pin. */
+    s->half = cfg->duplex == OMNI_HALF_DUPLEX || (cfg->duplex == OMNI_RX && hw->rx_pin == OMNI_NO_PIN);
     /* Idle level: high, or low when the line is inverted; the pull holds it there. */
     const uint32_t pull = cfg->invert ? PULL_DOWN : PULL_UP;
     if (s->half) {
         pin_af(hw->tx_pin, true, pull);
     } else {
-        pin_af(hw->rx_pin, false, pull);
+        if (!tx_only) pin_af(hw->rx_pin, false, pull);
         if (hw->tx_pin != OMNI_NO_PIN && cfg->duplex != OMNI_RX) pin_af(hw->tx_pin, false, PULL_NONE);
     }
     R(u.base, BRR) = div;
@@ -176,7 +179,7 @@ int omni_hal_uart_start(const omni_port_hw_t* hw, const omni_uart_config_t* cfg)
 #endif
     R(u.base, CR2) = cr2;
     R(u.base, CR3) = s->half ? USART_CR3_HDSEL : 0U;
-    uint32_t cr1 = UE | USART_CR1_RE | USART_CR1_RXNEIE | USART_CR1_IDLEIE;
+    uint32_t cr1 = UE | (tx_only ? 0U : (USART_CR1_RE | USART_CR1_RXNEIE | USART_CR1_IDLEIE));
     if (cfg->duplex != OMNI_RX || s->half) cr1 |= USART_CR1_TE;
     if (cfg->parity != OMNI_PARITY_NONE) cr1 |= M9 | USART_CR1_PCE | (cfg->parity == OMNI_PARITY_ODD ? USART_CR1_PS : 0U);
     s->next = OMNI_RX_RESTART;
@@ -252,7 +255,7 @@ void omni_stm32_uart_irq(uint8_t usart)
         R(b, USART_ICR) = USART_ICR_TCCF;
 #endif
         /* The last stop bit has left: now the line may be released and listened to. */
-        R(b, CR1) = (R(b, CR1) & ~USART_CR1_TCIE) | USART_CR1_RE;
+        R(b, CR1) = (R(b, CR1) & ~USART_CR1_TCIE) | (s->half ? USART_CR1_RE : 0U);
         s->tx_n = s->tx_i = 0;
         omni_port_tx_done(s->port);
     }
@@ -394,7 +397,8 @@ int omni_hal_capture_start(const omni_port_hw_t* hw, uint32_t min_hz, omni_clock
     unit_t u;
     if (hw->timer >= MAX_TIMER || !timer_unit(hw->timer, &u) || min_hz == 0U) return OMNI_E_UNSUPPORTED;
     const uint32_t clk = OMNI_STM32_TIMER_HZ(u.bus);
-    const uint32_t psc = clk / min_hz > 0U ? clk / min_hz - 1U : 0U;
+    if (clk < min_hz) return OMNI_E_UNSUPPORTED;        /* the contract: min_hz or faster */
+    const uint32_t psc = clk / min_hz - 1U;
     tim_state_t* t;
     int r = timer_claim(hw, T_CAPTURE, psc > 0xFFFFU ? 0xFFFFU : psc, u.wide ? 0xFFFFFFFFU : 0xFFFFU, &t);
     if (r != OMNI_OK) return r;
