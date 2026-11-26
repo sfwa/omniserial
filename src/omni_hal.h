@@ -83,6 +83,33 @@
  * Output timers: ports that share a timer share its period.  The port layer refuses
  * configurations that would need two periods on one timer (omni_ports_check()); the HAL may assume
  * the requests it receives for one timer agree.
+ *
+ * ---- One-wire serial (OMNI_ESC_BOOT; a HAL without it sets OMNI_ESC_BOOT 0) ------------------
+ *
+ * Half-duplex asynchronous serial on one pin, 8N1, LSB first, idle high: what ESC bootloaders
+ * speak on a motor signal line (src/esc_boot.h).  The pin is hw->timer_pin, or hw->tx_pin when
+ * there is none; the port on it must be stopped first.  A HAL may bit-bang the link and block,
+ * interrupts masked, for a whole exchange (ports/stm32 does): for the bench, not in flight.
+ *
+ * int omni_hal_onewire_attach(const omni_port_hw_t* hw);
+ *     Take the pin as an input with its pull-up: the line idles high.
+ *
+ * void omni_hal_onewire_release(const omni_port_hw_t* hw);
+ *     Back to an input with no pull, undriven, as a stopped port leaves it.
+ *
+ * int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx,
+ *                               uint8_t* rx, uint16_t max_rx, uint32_t first_us, uint32_t gap_us,
+ *                               uint16_t* received);
+ *     Send tx (the pin driven), then listen with the pull-up until max_rx bytes have arrived, or no
+ *     start bit came within first_us of the end of sending (before the first byte) or within gap_us
+ *     of the previous stop bit.  *received counts the bytes stored.  OMNI_E_RANGE when a stop bit
+ *     read low, which ends reception there.
+ *
+ * int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_line_settling_t* out);
+ *     How the line settles when let go, a look at what loads it (capacitance, pull resistors on the
+ *     far side): driven to one level for 200 us, then released as an input with the pull-up,
+ *     pull-down or neither, and timed until it reads the other level.  Leaves the pin as
+ *     omni_hal_onewire_attach() does.
  */
 #ifndef OMNI_HAL_H
 #define OMNI_HAL_H
@@ -102,6 +129,15 @@ typedef struct omni_port_hw {
     uint8_t flags;             /* OMNI_HW_INVERTED */
     void* user;                /* for the HAL (ports/stm32: the omni_port_t this connector feeds) */
 } omni_port_hw_t;
+
+/* omni_hal_onewire_settling(): nanoseconds until the line read the other level, -1 if it had not
+ * within the limit. */
+typedef struct {
+    int32_t rise_pull_up;      /* driven low, released with the pull-up */
+    int32_t fall_pull_down;    /* driven high, released with the pull-down */
+    int32_t rise_undriven;     /* driven low, released with no pull */
+    int32_t fall_undriven;     /* driven high, released with no pull */
+} omni_line_settling_t;
 
 #ifdef OMNI_HAL_HEADER
 #include OMNI_HAL_HEADER
@@ -146,6 +182,19 @@ int omni_hal_waveform_send(const omni_port_hw_t* hw, const uint16_t* compare, ui
 #endif
 #ifndef omni_hal_waveform_stop
 void omni_hal_waveform_stop(const omni_port_hw_t* hw);
+#endif
+#ifndef omni_hal_onewire_attach
+int omni_hal_onewire_attach(const omni_port_hw_t* hw);
+#endif
+#ifndef omni_hal_onewire_release
+void omni_hal_onewire_release(const omni_port_hw_t* hw);
+#endif
+#ifndef omni_hal_onewire_exchange
+int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                              uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received);
+#endif
+#ifndef omni_hal_onewire_settling
+int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_line_settling_t* out);
 #endif
 
 #endif /* OMNI_HAL_H */

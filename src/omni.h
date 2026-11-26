@@ -25,6 +25,7 @@ enum {
     OMNI_E_STATE = 6,          /* not permitted in the session's current state */
     OMNI_E_HAL = 7,            /* the HAL refused */
     OMNI_E_BUSY = 8,           /* a transmission is still in progress */
+    OMNI_E_TIMEOUT = 9,        /* nothing answered in the time allowed */
 };
 
 const char* omni_protocol_name(uint8_t protocol);

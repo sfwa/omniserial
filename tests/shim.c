@@ -274,3 +274,51 @@ int t_dshot_rx(const uint32_t* ticks, const uint8_t* levels, int n, uint32_t hz,
     }
     return frames;
 }
+
+/* ---- ESC bootloader -------------------------------------------------------------------------- */
+
+#include "crc.h"
+#include "esc_boot.h"
+
+static omni_port_hw_t esc_hw_restart;
+
+uint16_t t_crc16_a001(const uint8_t* p, int n) { return omni_crc16_a001(0, p, (size_t)n); }
+int t_esc_connect_message(uint8_t* out) { return omni_esc_boot_connect_message(out); }
+int t_esc_address_message(uint16_t address, uint8_t* out) { return omni_esc_boot_address_message(address, out); }
+int t_esc_read_message(uint16_t n, uint8_t* out) { return omni_esc_boot_read_message(n, out); }
+int t_esc_restart_message(uint8_t* out) { return omni_esc_boot_restart_message(out); }
+int t_esc_restart(void) { return omni_esc_boot_restart(&esc_hw_restart); }
+int t_esc_acknowledged(const uint8_t* reply, int n) { return omni_esc_boot_acknowledged(reply, (uint16_t)n); }
+int t_esc_read_reply(const uint8_t* reply, int reply_n, int n, uint8_t* data)
+{
+    return omni_esc_boot_read_reply(reply, (uint16_t)reply_n, (uint16_t)n, data);
+}
+
+/* info: revision (4 bytes), signature, version, pages */
+static void info_out(const omni_esc_boot_info_t* info, uint32_t out[7])
+{
+    for (int i = 0; i < 4; i++) out[i] = (uint8_t)info->revision[i];
+    out[4] = info->signature;
+    out[5] = info->version;
+    out[6] = info->pages;
+}
+
+int t_esc_info(const uint8_t* reply, int n, uint32_t out[7])
+{
+    omni_esc_boot_info_t info;
+    const int r = omni_esc_boot_info(reply, (uint16_t)n, &info);
+    if (r == OMNI_OK) info_out(&info, out);
+    return r;
+}
+
+static omni_port_hw_t esc_hw;
+
+int t_esc_connect(uint32_t out[7])
+{
+    omni_esc_boot_info_t info;
+    const int r = omni_esc_boot_connect(&esc_hw, &info);
+    if (r == OMNI_OK) info_out(&info, out);
+    return r;
+}
+
+int t_esc_read(uint16_t address, uint8_t* out, uint32_t n) { return omni_esc_boot_read(&esc_hw, address, out, n); }

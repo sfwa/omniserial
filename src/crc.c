@@ -22,6 +22,15 @@ uint16_t omni_crc16_xmodem(uint16_t crc, const uint8_t* p, size_t n)
     return crc;
 }
 
+uint16_t omni_crc16_a001(uint16_t crc, const uint8_t* p, size_t n)
+{
+    while (n--) {
+        crc ^= *p++;
+        for (unsigned i = 0; i < 8U; i++) crc = (uint16_t)(crc & 1U ? (unsigned)(crc >> 1) ^ 0xA001U : (unsigned)(crc >> 1));
+    }
+    return crc;
+}
+
 uint16_t omni_ibus_sum(const uint8_t* p, size_t n)
 {
     uint16_t sum = 0xFFFFU;

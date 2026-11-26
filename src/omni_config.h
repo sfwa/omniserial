@@ -41,6 +41,12 @@
 #define OMNI_ESC_TELEM 1
 #endif
 
+/* The BLHeli bootloader link to ESCs (src/esc_boot.c): its codec, and with OMNI_PORTS its sessions,
+ * which need the HAL's one-wire operations (src/omni_hal.h). */
+#ifndef OMNI_ESC_BOOT
+#define OMNI_ESC_BOOT 1
+#endif
+
 /* ---- Layers ------------------------------------------------------------------------------- */
 
 #ifndef OMNI_DETECT
@@ -73,6 +79,11 @@
 #ifndef OMNI_EVENT_QUEUE
 #define OMNI_EVENT_QUEUE 8
 #endif
+/* Bytes the ESC bootloader link reads per exchange (1 to 256); the HAL may block for the whole
+ * exchange, about half a millisecond a byte at 19200 baud. */
+#ifndef OMNI_ESC_BOOT_CHUNK
+#define OMNI_ESC_BOOT_CHUNK 64
+#endif
 /* Largest frame any transmitter queues (SRXL2: 80 bytes). */
 #ifndef OMNI_TX_BUFFER
 #define OMNI_TX_BUFFER 80
@@ -95,6 +106,9 @@
 #endif
 #if OMNI_PPM_MAX_CHANNELS > OMNI_MAX_CHANNELS || OMNI_PPM_MAX_CHANNELS < 1
 #error "OMNI_PPM_MAX_CHANNELS must be 1 to OMNI_MAX_CHANNELS"
+#endif
+#if OMNI_ESC_BOOT_CHUNK < 1 || OMNI_ESC_BOOT_CHUNK > 256
+#error "OMNI_ESC_BOOT_CHUNK must be 1 to 256"
 #endif
 #if (OMNI_RX_RING & (OMNI_RX_RING - 1)) || (OMNI_EDGE_RING & (OMNI_EDGE_RING - 1)) || \
     (OMNI_EVENT_QUEUE & (OMNI_EVENT_QUEUE - 1))

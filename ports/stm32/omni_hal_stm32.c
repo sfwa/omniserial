@@ -695,3 +695,215 @@ void omni_stm32_timer_irq(uint8_t timer)
         }
     }
 }
+
+/* ---- One-wire serial (ESC bootloaders): bit-banged on the timer pin ---------------------------- */
+
+#if OMNI_ESC_BOOT
+
+#if OMNI_FAMILY == OMNI_FAMILY_F0 || !defined(OMNI_STM32_CPU_HZ)
+
+/* Cortex-M0 has no cycle counter to time the bits with; elsewhere the project must say the CPU
+ * clock (OMNI_STM32_CPU_HZ). */
+int omni_hal_onewire_attach(const omni_port_hw_t* hw)
+{
+    (void)hw;
+    return OMNI_E_UNSUPPORTED;
+}
+
+void omni_hal_onewire_release(const omni_port_hw_t* hw) { (void)hw; }
+
+int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                              uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+{
+    (void)hw;
+    (void)baud;
+    (void)tx;
+    (void)ntx;
+    (void)rx;
+    (void)max_rx;
+    (void)first_us;
+    (void)gap_us;
+    *received = 0;
+    return OMNI_E_UNSUPPORTED;
+}
+
+int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_line_settling_t* out)
+{
+    (void)hw;
+    (void)limit_us;
+    (void)out;
+    return OMNI_E_UNSUPPORTED;
+}
+
+#else
+
+#define DEMCR REG32(0xE000EDFCU)
+#define DWT_CTRL REG32(0xE0001000U)
+#define DWT_CYCCNT REG32(0xE0001004U)
+#define DWT_LAR REG32(0xE0001FB0U)
+
+static uint16_t onewire_pin(const omni_port_hw_t* hw) { return hw->timer_pin != OMNI_NO_PIN ? hw->timer_pin : hw->tx_pin; }
+
+static void cycles_on(void)
+{
+    if (DWT_CTRL & 1U) return;
+    DEMCR |= 1U << 24;                 /* TRCENA */
+    DWT_LAR = 0xC5ACCE55U;             /* unlock (Cortex-M7; ignored elsewhere) */
+    DWT_CYCCNT = 0;
+    DWT_CTRL |= 1U;                    /* CYCCNTENA */
+}
+
+static uint32_t irq_off(void)
+{
+    uint32_t primask;
+    __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask)::"memory");
+    return primask;
+}
+
+static void irq_restore(uint32_t primask)
+{
+    if (!(primask & 1U)) __asm__ volatile("cpsie i" ::: "memory");
+}
+
+static void pin_input(uint16_t pin, uint32_t pull)
+{
+    const uint32_t g = port_of(pin);
+    const uint32_t n = OMNI_PIN_NUM(pin);
+    field(g, GPIO_PUPDR, n, 2, pull);
+    field(g, GPIO_MODER, n, 2, 0U);
+}
+
+static void pin_write(uint16_t pin, bool level)
+{
+    const uint32_t n = OMNI_PIN_NUM(pin);
+    R(GPIO_BASE(OMNI_PIN_PORT(pin)), GPIO_BSRR) = level ? 1U << n : 1U << (n + 16U);
+}
+
+/* Push-pull output at the given level, set before the mode so the pin never glitches. */
+static void pin_output(uint16_t pin, bool level)
+{
+    const uint32_t g = port_of(pin);
+    const uint32_t n = OMNI_PIN_NUM(pin);
+    pin_write(pin, level);
+    field(g, GPIO_OTYPER, n, 1, 0U);
+    field(g, GPIO_OSPEEDR, n, 2, 0U);
+    field(g, GPIO_PUPDR, n, 2, PULL_NONE);
+    field(g, GPIO_MODER, n, 2, 1U);
+}
+
+static uint32_t cycles(void) { return DWT_CYCCNT; }
+
+static void wait_until(uint32_t t)
+{
+    while ((int32_t)(cycles() - t) < 0) {
+    }
+}
+
+int omni_hal_onewire_attach(const omni_port_hw_t* hw)
+{
+    const uint16_t pin = onewire_pin(hw);
+    if (pin == OMNI_NO_PIN) return OMNI_E_UNSUPPORTED;
+    cycles_on();
+    pin_input(pin, PULL_UP);
+    return OMNI_OK;
+}
+
+void omni_hal_onewire_release(const omni_port_hw_t* hw) { pin_release(onewire_pin(hw)); }
+
+/* Bit times from the cycle counter, each edge placed against the start of its byte so the error
+ * does not accumulate; interrupts masked from the first bit sent to the end of the reply. */
+int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                              uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+{
+    *received = 0;
+    const uint16_t pin = onewire_pin(hw);
+    if (pin == OMNI_NO_PIN || baud == 0U) return OMNI_E_ARGUMENT;
+    cycles_on();
+    const uint32_t hz = OMNI_STM32_CPU_HZ;
+    const uint32_t bit = hz / baud;
+    const uint32_t per_us = hz / 1000000U;
+    int result = OMNI_OK;
+    const uint32_t primask = irq_off();
+
+    if (ntx != 0U) {
+        pin_output(pin, true);
+        uint32_t t = cycles() + bit;           /* a bit of idle before the first start bit */
+        for (uint16_t i = 0; i < ntx; i++) {
+            const uint32_t frame = (uint32_t)tx[i] << 1 | 0x200U;   /* start 0, 8 data, stop 1 */
+            for (unsigned b = 0; b < 10U; b++) {
+                wait_until(t);
+                pin_write(pin, ((frame >> b) & 1U) != 0U);
+                t += bit;
+            }
+        }
+        wait_until(t);                         /* the last stop bit */
+    }
+    pin_input(pin, PULL_UP);
+
+    uint32_t deadline = cycles() + first_us * per_us;
+    while (*received < max_rx) {
+        uint32_t start = 0;
+        bool low = false;
+        for (;;) {
+            const uint32_t now = cycles();
+            if (!pin_read(pin)) {
+                start = now;
+                low = true;
+                break;
+            }
+            if ((int32_t)(now - deadline) >= 0) break;
+        }
+        if (!low) break;
+        /* Each bit sampled at its middle: 1.5 bit times after the start edge for bit 0. */
+        uint32_t byte = 0;
+        for (unsigned b = 0; b < 8U; b++) {
+            wait_until(start + bit + bit / 2U + b * bit);
+            if (pin_read(pin)) byte |= 1U << b;
+        }
+        const uint32_t stop_at = start + 9U * bit + bit / 2U;
+        wait_until(stop_at);
+        if (!pin_read(pin)) {
+            result = OMNI_E_RANGE;
+            break;
+        }
+        rx[(*received)++] = (uint8_t)byte;
+        deadline = stop_at + gap_us * per_us;
+    }
+
+    irq_restore(primask);
+    return result;
+}
+
+/* Drive the line to from for 200 us, release it with pull, and time its first read of !from. */
+static int32_t settle(uint16_t pin, bool from, uint32_t pull, uint32_t limit_us)
+{
+    const uint32_t per_us = OMNI_STM32_CPU_HZ / 1000000U;
+    pin_output(pin, from);
+    wait_until(cycles() + 200U * per_us);
+    pin_input(pin, pull);
+    const uint32_t t0 = cycles();
+    for (;;) {
+        const uint32_t t = cycles();
+        if ((pin_read(pin) != 0U) != from) return (int32_t)((uint64_t)(t - t0) * 1000U / per_us);
+        if (t - t0 >= limit_us * per_us) return -1;
+    }
+}
+
+int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_line_settling_t* out)
+{
+    const uint16_t pin = onewire_pin(hw);
+    if (pin == OMNI_NO_PIN || !out) return OMNI_E_ARGUMENT;
+    cycles_on();
+    const uint32_t primask = irq_off();
+    out->rise_pull_up = settle(pin, false, PULL_UP, limit_us);
+    out->fall_pull_down = settle(pin, true, PULL_DOWN, limit_us);
+    out->rise_undriven = settle(pin, false, PULL_NONE, limit_us);
+    out->fall_undriven = settle(pin, true, PULL_NONE, limit_us);
+    pin_input(pin, PULL_UP);
+    irq_restore(primask);
+    return OMNI_OK;
+}
+
+#endif
+
+#endif /* OMNI_ESC_BOOT */

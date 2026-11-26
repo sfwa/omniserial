@@ -15,6 +15,7 @@
 #define BOARD_SYSCLK_HZ 64000000U
 #define OMNI_STM32_USART_HZ(bus) BOARD_SYSCLK_HZ
 #define OMNI_STM32_TIMER_HZ(bus) BOARD_SYSCLK_HZ
+#define OMNI_STM32_CPU_HZ BOARD_SYSCLK_HZ
 /* DShot buffers in AXI SRAM (the example's .bss is there; DTCM is out of DMA1/DMA2's reach). */
 #define OMNI_STM32_DMA_SECTION ".bss.dma"
 

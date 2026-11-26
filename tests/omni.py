@@ -18,7 +18,7 @@ CC = os.environ.get('CC', 'cc')
 PROTO_NONE, PWM, ONESHOT125, PPM, DSHOT, DSHOT_BIDIR, SBUS, CRSF, IBUS_RC, IBUS_TELEM, DSM, SRXL2, ESC_TELEM = range(13)
 ROLE_RC_INPUT, ROLE_ACTUATOR, ROLE_CONSUMER, ROLE_SENSOR, ROLE_OBSERVER, ROLE_SOURCE = range(1, 7)
 # src/omni.h
-OK, E_ARGUMENT, E_RANGE, E_SPACE, E_CONFLICT, E_UNSUPPORTED, E_STATE, E_HAL, E_BUSY = range(9)
+OK, E_ARGUMENT, E_RANGE, E_SPACE, E_CONFLICT, E_UNSUPPORTED, E_STATE, E_HAL, E_BUSY, E_TIMEOUT = range(10)
 RX_FRAMING, RX_PARITY, RX_NOISE, RX_OVERRUN, RX_IDLE, RX_RESTART = 1, 2, 4, 8, 16, 32
 EDGE_GAP, EDGE_DISCONTINUITY = 1, 2
 HW_INVERTED = 8
@@ -64,6 +64,20 @@ def lib():
         u16p = ctypes.POINTER(ctypes.c_uint16)
         u32p = ctypes.POINTER(ctypes.c_uint32)
         L.t_init.argtypes = [ctypes.c_int, u32p, u32p, ctypes.c_uint32]
+        L.t_crc16_a001.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        L.t_crc16_a001.restype = ctypes.c_uint16
+        L.t_esc_connect_message.argtypes = [u8p]
+        L.t_esc_address_message.argtypes = [ctypes.c_uint16, u8p]
+        L.t_esc_read_message.argtypes = [ctypes.c_uint16, u8p]
+        L.t_esc_restart_message.argtypes = [u8p]
+        L.t_esc_acknowledged.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        L.t_esc_read_reply.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, u8p]
+        L.t_esc_info.argtypes = [ctypes.c_char_p, ctypes.c_int, u32p]
+        L.t_esc_connect.argtypes = [u32p]
+        L.t_esc_read.argtypes = [ctypes.c_uint16, u8p, ctypes.c_uint32]
+        L.host_onewire_reply.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+        L.host_onewire_sent.argtypes = [ctypes.c_int, u8p]
+        L.host_onewire_baud.restype = ctypes.c_uint32
         L.t_rx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint8]
         L.t_edge.argtypes = [ctypes.c_int, ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8]
         L.t_poll.argtypes = [ctypes.c_int, ctypes.c_uint32]
@@ -80,6 +94,7 @@ def lib():
         L.t_send_channels.argtypes = [ctypes.c_int, u16p, ctypes.c_uint8, ctypes.c_uint8]
         L.t_send.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint16]
         L.t_srxl2_telemetry.argtypes = [ctypes.c_int, ctypes.c_char_p]
+        L.t_esc_requested.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_uint32]
         L.t_ibus_sensor.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32]
         L.host_uart.argtypes = [ctypes.c_int, u32p]
         L.host_timer.argtypes = [ctypes.c_int, u32p]

@@ -13,6 +13,8 @@ uint8_t omni_crc8_d5(uint8_t crc, const uint8_t* p, size_t n);
 uint8_t omni_crc8_07(uint8_t crc, const uint8_t* p, size_t n);
 /* CRC-16 XMODEM (0x1021, MSB first, start 0): SRXL2. */
 uint16_t omni_crc16_xmodem(uint16_t crc, const uint8_t* p, size_t n);
+/* CRC-16 (0xA001, LSB first, start 0; CRC-16/ARC): the BLHeli bootloader. */
+uint16_t omni_crc16_a001(uint16_t crc, const uint8_t* p, size_t n);
 /* iBUS: 0xFFFF minus the byte sum. */
 uint16_t omni_ibus_sum(const uint8_t* p, size_t n);
 

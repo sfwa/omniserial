@@ -10,5 +10,6 @@
 #define OMNI_FAMILY OMNI_FAMILY_H7
 #define OMNI_STM32_USART_HZ(bus) 100000000U
 #define OMNI_STM32_TIMER_HZ(bus) 200000000U
+#define OMNI_STM32_CPU_HZ 400000000U    /* the one-wire link's bit timing */
 
 #endif /* BOARD_H */

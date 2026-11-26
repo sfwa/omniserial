@@ -3,10 +3,14 @@
  * the families µBL supports.  Use it with -DOMNI_HAL_HEADER='"omni_hal_stm32.h"' and
  * -Iports/stm32, and build ports/stm32/omni_hal_stm32.c with the library.
  *
- *              USART (RX, TX, half duplex, IDLE)   inversion   capture, PWM   DShot output (DMA)
- *     F0, F3   yes                                 yes         yes            not yet
- *     F4       yes                                 no          yes            not yet
- *     H7       yes                                 yes         yes            yes, and bidirectional
+ *              USART (RX, TX, half duplex, IDLE)   inversion   capture, PWM   DShot output (DMA)   one-wire
+ *     F0       yes                                 yes         yes            not yet              no
+ *     F3       yes                                 yes         yes            not yet              yes
+ *     F4       yes                                 no          yes            not yet              yes
+ *     H7       yes                                 yes         yes            yes, and bidirectional yes
+ *
+ * One-wire (the ESC bootloader link) is bit-banged on the timer pin with the DWT cycle counter,
+ * interrupts masked for each whole exchange.
  *
  * The project provides, before this header (its OMNI_CONFIG_HEADER, or the command line):
  *
@@ -14,6 +18,8 @@
  *     OMNI_STM32_USART_HZ(bus)    the USART kernel clock on APB1 (bus 1) or APB2 (bus 2)
  *     OMNI_STM32_TIMER_HZ(bus)    the timer kernel clock on APB1 or APB2 (twice the APB clock
  *                                 when its prescaler is not 1)
+ *     OMNI_STM32_CPU_HZ           the CPU clock, which times the one-wire link's bits (F3, F4, H7;
+ *                                 without it, and on F0, the one-wire operations are unsupported)
  *
  * and, for each interrupt vector it uses, calls the matching handler below; it enables those
  * vectors in the NVIC itself, at the priorities it chooses (the HAL never touches the NVIC).  Each

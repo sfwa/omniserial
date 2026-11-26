@@ -13,18 +13,20 @@ implements: as register writes on bare metal, or as calls into an RTOS's drivers
 implementation for STM32F0, F3, F4 and H7 (the families [µBL](https://github.com/thiemar/mubl)
 supports) is in `ports/stm32`, with the TBS Lucid H7 (STM32H743VIH6) as the first board.
 
-Status: everything above the hardware contract is tested on a host simulation (66 tests: codecs
+Status: everything above the hardware contract is tested on a host simulation (76 tests: codecs
 against independent encoders, ports end to end on a simulated wire including detection, SRXL2
-against Spektrum's reference device code, and build variants).  The STM32 HAL and the Lucid H7
-example build for every board and the HAL's register definitions are checked against ST's CMSIS
-headers and the H7 DMA request numbers against ST's HAL.  On hardware so far: plain and
-bidirectional DShot (with eRPM replies) on a TBS Lucid H7 (in [airside](https://github.com/sfwa/airside))
-driving a Bluejay 0.21.1-RC1 4-in-1 ESC; the rest has not run on hardware yet.
+against Spektrum's reference device code, the ESC bootloader link against a real ESC's replies,
+and build variants).  The STM32 HAL and the Lucid H7 example build for every board and the HAL's
+register definitions are checked against ST's CMSIS headers and the H7 DMA request numbers against
+ST's HAL.  On hardware so far: plain and bidirectional DShot (with eRPM replies) and the ESC
+bootloader link, on a TBS Lucid H7 (in [airside](https://github.com/sfwa/airside)) driving a Bluejay
+0.21.1-RC1 4-in-1 ESC (AocodaRC Warrior 3065S, EFM8BB51).  RC input, the other serial protocols and
+the F0/F3/F4 HAL have not run on hardware yet.
 
 ## Contents
 
 - [Protocols](#protocols) · [Roles](#roles) · [Detection](#detection)
-- [Using it](#using-it) · [DShot pulse widths](#dshot-pulse-widths)
+- [Using it](#using-it) · [DShot pulse widths](#dshot-pulse-widths) · [ESC bootloader link](#esc-bootloader-link)
 - [The hardware contract](#the-hardware-contract) · [STM32](#stm32)
 - [Boards](#boards) · [Configuration](#configuration) · [Building and testing](#building-and-testing)
 - [Size](#size) · [Limitations](#limitations)
@@ -132,6 +134,33 @@ the margin doubles and both work.  Verified on Bluejay 0.21.1-RC1 (EFM8BB51): 37
 at DShot600, plain or bidirectional; 350/700 arms and reports eRPM.  The other rows are what
 Betaflight and ArduPilot choose, not tested here.
 
+## ESC bootloader link
+
+BLHeli_S and Bluejay ESCs keep the BLHeli bootloader, which speaks 19200 baud half duplex on the
+motor signal wire, the link BLHeliSuite and ESC Configurator use through a flight controller's
+4-way interface.  `src/esc_boot.h` has its codec (CRC-16 0xA001, connect, set address, read flash,
+and their replies) and, over the HAL's one-wire operations, blocking sessions:
+
+```c
+omni_port_stop(&motor1);                            /* the line must be the link's */
+omni_hal_onewire_attach(&motor1_hw);                /* pull-up: idle high */
+/* a Bluejay ESC enters its bootloader after ~150 ms of idle-high line without DShot */
+omni_esc_boot_info_t info;
+if (omni_esc_boot_connect(&motor1_hw, &info) == OMNI_OK) {   /* "471d", 0xE8B5 (EFM8BB51), ... */
+    uint8_t settings[128];
+    omni_esc_boot_read(&motor1_hw, 0x3000, settings, sizeof settings);   /* Bluejay on BB51 */
+    omni_esc_boot_restart(&motor1_hw);   /* else the bootloader ignores DShot from now on */
+}
+omni_hal_onewire_release(&motor1_hw);
+```
+
+Once connected, the bootloader stays in its command loop, where DShot frames are only bad
+commands: end each session with `omni_esc_boot_restart()`, which puts it back where DShot starts
+the ESC's firmware.  It only reads: erasing and programming are not implemented.  `omni_hal_onewire_settling()` times
+how the line settles when released (pull-up, pull-down, undriven), a look at what the ESC puts on
+it.  The STM32 HAL bit-bangs the link with interrupts masked for each exchange (tens of
+milliseconds), so it is for the bench, not for flight.
+
 ## The hardware contract
 
 `src/omni_hal.h` documents it in full.  The project names a header with `OMNI_HAL_HEADER`, which
@@ -144,6 +173,7 @@ defines each function as a macro, a static inline function or an extern function
 | `omni_hal_capture_start(hw, min_hz, clock)` / `_stop` | timestamp both edges at `min_hz` or faster; edges to the port |
 | `omni_hal_pulse_start(hw, period_ns, active_low, clock)`, `omni_hal_pulse_set(hw, ticks)`, `_stop` | PWM output |
 | `omni_hal_waveform_start(hw, bit_ns, inverted, clock)`, `_send(hw, compare, n, then_capture)`, `_stop` | DShot: one compare value per bit, then optionally capture the reply |
+| `omni_hal_onewire_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)`, `_settling` | half-duplex serial on the timer pin (ESC bootloaders); optional, `OMNI_ESC_BOOT 0` without it |
 
 A port's `omni_port_hw_t` names its resources (USART, timer and channel, DMA route, RX, TX and
 capture pins with their alternate functions, board inversion) and carries a `user` pointer for the
@@ -154,14 +184,16 @@ there.  A HAL that cannot do something returns `OMNI_E_UNSUPPORTED` and the port
 
 `ports/stm32/omni_hal_stm32.c` with `-DOMNI_HAL_HEADER='"omni_hal_stm32.h"' -Iports/stm32`.
 
-|  | USART (RX, TX, half duplex, idle) | inversion | capture, PWM | DShot output (DMA) |
-| --- | --- | --- | --- | --- |
-| F0, F3 | yes | yes | yes | not yet |
-| F4 | yes | no (USART v1) | yes | not yet |
-| H7 | yes | yes | yes | yes, and bidirectional |
+|  | USART (RX, TX, half duplex, idle) | inversion | capture, PWM | DShot output (DMA) | one-wire |
+| --- | --- | --- | --- | --- | --- |
+| F0 | yes | yes | yes | not yet | no (no cycle counter) |
+| F3 | yes | yes | yes | not yet | yes |
+| F4 | yes | no (USART v1) | yes | not yet | yes |
+| H7 | yes | yes | yes | yes, and bidirectional | yes |
 
 The project defines `OMNI_FAMILY` and the USART and timer kernel clocks
-(`OMNI_STM32_USART_HZ(bus)`, `OMNI_STM32_TIMER_HZ(bus)`), enables the vectors it uses at the
+(`OMNI_STM32_USART_HZ(bus)`, `OMNI_STM32_TIMER_HZ(bus)`), and for the one-wire link the CPU clock
+(`OMNI_STM32_CPU_HZ`), enables the vectors it uses at the
 priorities it chooses, and calls `omni_stm32_uart_irq()`, `omni_stm32_timer_irq()` and
 `omni_stm32_dma_irq()` from them.  On H7 the DShot buffers must be in memory DMA1/DMA2 can reach
 (`OMNI_STM32_DMA_SECTION`); the data cache is cleaned before each transfer.
@@ -180,9 +212,10 @@ motors at zero throttle, linked at `0x08020000` to sit after µBL.
 
 `OMNI_CONFIG_HEADER` names a header included first by every file.  Protocols can be left out
 (`OMNI_PULSE`, `OMNI_DSHOT`, `OMNI_SBUS`, `OMNI_CRSF`, `OMNI_IBUS`, `OMNI_DSM`, `OMNI_SRXL2`,
-`OMNI_ESC_TELEM`), as can the detector (`OMNI_DETECT`) and the port layer (`OMNI_PORTS`, leaving
-the codecs alone).  Sizes: `OMNI_MAX_CHANNELS` (32), `OMNI_RX_RING` (128 bytes),
-`OMNI_EDGE_RING` (64 edges), `OMNI_EVENT_QUEUE` (8), `OMNI_TX_BUFFER` (80); timing:
+`OMNI_ESC_TELEM`), as can the ESC bootloader link (`OMNI_ESC_BOOT`), the detector (`OMNI_DETECT`)
+and the port layer (`OMNI_PORTS`, leaving the codecs alone).  Sizes: `OMNI_MAX_CHANNELS` (32),
+`OMNI_RX_RING` (128 bytes), `OMNI_EDGE_RING` (64 edges), `OMNI_EVENT_QUEUE` (8), `OMNI_TX_BUFFER`
+(80), `OMNI_ESC_BOOT_CHUNK` (64 bytes per bootloader read); timing:
 `OMNI_DETECT_DWELL_MS` (60), `OMNI_LINK_TIMEOUT_MS` (200).
 
 ## Building and testing
@@ -210,7 +243,8 @@ the HAL; 2.8 KB of RAM per port with the default rings.
 
 ## Limitations
 
-- Only DShot has run on hardware (H7).
+- Only DShot and the ESC bootloader link have run on hardware (H7).
+- The ESC bootloader link only reads.
 - DShot output by DMA is H7 only; F0, F3 and F4 report `OMNI_E_UNSUPPORTED`.  TIM4_CH4 has no
   capture/compare DMA request, so it cannot carry DShot.
 - The ESC side of bidirectional DShot (sending eRPM replies) is not wired to the HAL.

@@ -194,3 +194,81 @@ int host_take_tx(int unit, uint8_t* out, int max)
     u->tx_n -= n;
     return n;
 }
+
+/* ---- One-wire link: replies scripted by the test, messages recorded --------------------------- */
+
+#define OW_MAX 8
+static struct {
+    int attached;
+    uint32_t baud;
+    uint8_t sent[OW_MAX][300];
+    uint16_t sent_n[OW_MAX];
+    int sends;
+    uint8_t reply[OW_MAX][300];
+    uint16_t reply_n[OW_MAX];
+    int reply_framing[OW_MAX];
+    int replies, next;
+} ow;
+
+int omni_hal_onewire_attach(const omni_port_hw_t* hw)
+{
+    (void)hw;
+    ow.attached = 1;
+    return OMNI_OK;
+}
+
+void omni_hal_onewire_release(const omni_port_hw_t* hw)
+{
+    (void)hw;
+    ow.attached = 0;
+}
+
+int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                              uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+{
+    (void)hw;
+    (void)first_us;
+    (void)gap_us;
+    ow.baud = baud;
+    if (ow.sends < OW_MAX) {
+        memcpy(ow.sent[ow.sends], tx, ntx);
+        ow.sent_n[ow.sends++] = ntx;
+    }
+    *received = 0;
+    if (ow.next >= ow.replies) return OMNI_OK;   /* nothing answers */
+    const int k = ow.next++;
+    const uint16_t n = ow.reply_n[k] < max_rx ? ow.reply_n[k] : max_rx;
+    memcpy(rx, ow.reply[k], n);
+    *received = n;
+    return ow.reply_framing[k] ? OMNI_E_RANGE : OMNI_OK;
+}
+
+int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_line_settling_t* out)
+{
+    (void)hw;
+    (void)limit_us;
+    out->rise_pull_up = out->fall_pull_down = out->rise_undriven = out->fall_undriven = -1;
+    return OMNI_OK;
+}
+
+void host_onewire_reset(void) { memset(&ow, 0, sizeof ow); }
+
+/* The next exchange's reply (framing: end it with a framing error). */
+void host_onewire_reply(const uint8_t* data, int n, int framing)
+{
+    if (ow.replies >= OW_MAX || n > 300) return;
+    memcpy(ow.reply[ow.replies], data, (size_t)n);
+    ow.reply_n[ow.replies] = (uint16_t)n;
+    ow.reply_framing[ow.replies++] = framing;
+}
+
+/* Message k sent (its length), the number sent, the baud of the last. */
+int host_onewire_sent(int k, uint8_t* out)
+{
+    if (k < 0 || k >= ow.sends) return -1;
+    memcpy(out, ow.sent[k], ow.sent_n[k]);
+    return ow.sent_n[k];
+}
+
+int host_onewire_sends(void) { return ow.sends; }
+uint32_t host_onewire_baud(void) { return ow.baud; }

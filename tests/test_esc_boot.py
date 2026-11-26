@@ -1,0 +1,144 @@
+"""The BLHeli bootloader link (src/esc_boot.c): the codec against the wire format, and the sessions
+over the host HAL's scripted one-wire link.  The replies are a Bluejay ESC's (an AocodaRC Warrior
+3065S, EFM8BB51) as read on a TBS Lucid H7."""
+
+import ctypes
+import unittest
+
+import omni
+
+L = omni.lib()
+
+
+def crc(data):
+    """CRC-16/ARC: polynomial 0xA001 reflected, start 0."""
+    c = 0
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = (c >> 1) ^ 0xA001 if c & 1 else c >> 1
+    return c
+
+
+def with_crc(data):
+    c = crc(data)
+    return bytes(data) + bytes([c & 0xFF, c >> 8])
+
+
+def buf(n):
+    return (ctypes.c_uint8 * n)()
+
+
+INFO = bytes.fromhex('34373164e8b5060130')   # "471d", 0xE8B5, version 6, 1 page, acknowledged
+
+
+class Codec(unittest.TestCase):
+    def test_crc(self):
+        self.assertEqual(L.t_crc16_a001(b'123456789', 9) & 0xFFFF, 0xBB3D)    # CRC-16/ARC check value
+        self.assertEqual(L.t_crc16_a001(b'BLHeli', 6) & 0xFFFF, 0x7DF4)       # as the 4-way interface sends it
+
+    def test_connect_message(self):
+        out = buf(17)
+        self.assertEqual(L.t_esc_connect_message(out), 17)
+        self.assertEqual(bytes(out), bytes(8) + b'\rBLHeli' + bytes([0xF4, 0x7D]))
+
+    def test_info(self):
+        out = (ctypes.c_uint32 * 7)()
+        self.assertEqual(L.t_esc_info(INFO, len(INFO), out), omni.OK)
+        self.assertEqual(bytes(out[:4]).decode(), '471d')
+        self.assertEqual(list(out[4:]), [0xE8B5, 6, 1])
+        for bad in (INFO[:8], INFO[:8] + b'\xc1', b'X' + INFO[1:], INFO + b'\x00'):
+            self.assertEqual(L.t_esc_info(bad, len(bad), out), omni.E_RANGE, bad.hex())
+
+    def test_address_and_read_messages(self):
+        out = buf(6)
+        self.assertEqual(L.t_esc_address_message(0x3040, out), 6)
+        self.assertEqual(bytes(out), with_crc([0xFF, 0x00, 0x30, 0x40]))
+        out = buf(4)
+        self.assertEqual(L.t_esc_read_message(64, out), 4)
+        self.assertEqual(bytes(out), with_crc([0x03, 64]))
+        self.assertEqual(L.t_esc_read_message(256, out), 4)
+        self.assertEqual(bytes(out), with_crc([0x03, 0]))
+        self.assertEqual(L.t_esc_read_message(0, out), 0)
+        self.assertEqual(L.t_esc_read_message(257, out), 0)
+
+    def test_restart_message(self):
+        out = buf(4)
+        self.assertEqual(L.t_esc_restart_message(out), 4)
+        self.assertEqual(bytes(out), bytes(4))     # command 0, parameter 0, and their CRC, 0
+
+    def test_replies(self):
+        self.assertEqual(L.t_esc_acknowledged(b'\x30', 1), omni.OK)
+        for bad in (b'', b'\xc1', b'\xc2', b'\x30\x30'):
+            self.assertEqual(L.t_esc_acknowledged(bad, len(bad)), omni.E_RANGE)
+        data = bytes(range(10))
+        good = with_crc(data) + b'\x30'
+        out = buf(10)
+        self.assertEqual(L.t_esc_read_reply(good, len(good), 10, out), omni.OK)
+        self.assertEqual(bytes(out), data)
+        for bad in (good[:-1], good[:-1] + b'\xc2', bytes([good[0] ^ 1]) + good[1:], good + b'\x30'):
+            self.assertEqual(L.t_esc_read_reply(bad, len(bad), 10, out), omni.E_RANGE)
+
+
+class Sessions(unittest.TestCase):
+    def setUp(self):
+        L.host_onewire_reset()
+
+    def reply(self, data, framing=0):
+        L.host_onewire_reply(bytes(data), len(data), framing)
+
+    def sent(self):
+        out = []
+        for k in range(L.host_onewire_sends()):
+            b = buf(300)
+            n = L.host_onewire_sent(k, b)
+            out.append(bytes(b[:n]))
+        return out
+
+    def test_connect(self):
+        self.reply(INFO)
+        out = (ctypes.c_uint32 * 7)()
+        self.assertEqual(L.t_esc_connect(out), omni.OK)
+        self.assertEqual(list(out[4:]), [0xE8B5, 6, 1])
+        self.assertEqual(self.sent(), [bytes(8) + b'\rBLHeli' + bytes([0xF4, 0x7D])])
+        self.assertEqual(L.host_onewire_baud(), 19200)
+
+    def test_connect_without_answer(self):
+        out = (ctypes.c_uint32 * 7)()
+        self.assertEqual(L.t_esc_connect(out), omni.E_TIMEOUT)
+        self.reply(INFO[:5], framing=1)
+        self.assertEqual(L.t_esc_connect(out), omni.E_RANGE)
+
+    def test_restart(self):
+        # Zeros only, enough to finish a 256-byte buffer and its CRC and then restart.
+        self.assertEqual(L.t_esc_restart(), omni.OK)
+        sent = b''.join(self.sent())
+        self.assertGreaterEqual(len(sent), 256 + 2 + 4)
+        self.assertEqual(sent, bytes(len(sent)))
+
+    def test_read_in_chunks(self):
+        flash = bytes((i * 7 + 3) & 0xFF for i in range(100))
+        for start, k in ((0, 64), (64, 36)):
+            self.reply(b'\x30')
+            self.reply(with_crc(flash[start:start + k]) + b'\x30')
+        out = buf(100)
+        self.assertEqual(L.t_esc_read(0x3000, out, 100), omni.OK)
+        self.assertEqual(bytes(out), flash)
+        self.assertEqual(self.sent(), [with_crc([0xFF, 0, 0x30, 0x00]), with_crc([0x03, 64]),
+                                       with_crc([0xFF, 0, 0x30, 0x40]), with_crc([0x03, 36])])
+
+    def test_read_stops_at_a_bad_reply(self):
+        self.reply(b'\x30')
+        good = with_crc(bytes(range(64)))
+        self.reply(good[:-1] + bytes([good[-1] ^ 0xFF]) + b'\x30')   # CRC damaged
+        out = buf(64)
+        self.assertEqual(L.t_esc_read(0x1A00, out, 64), omni.E_RANGE)
+        self.assertEqual(len(self.sent()), 2)
+        L.host_onewire_reset()
+        self.reply(b'\xc1')                                          # address refused
+        self.assertEqual(L.t_esc_read(0x1A00, out, 64), omni.E_RANGE)
+        self.assertEqual(L.t_esc_read(0xFFF0, out, 64), omni.E_ARGUMENT)   # past the 16-bit space
+
+
+if __name__ == '__main__':
+    unittest.main()
