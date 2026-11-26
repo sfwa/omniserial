@@ -69,6 +69,9 @@
 #define USART_CR1_PCE (1U << 10)
 #define USART_CR2_STOP_1 (1U << 13)        /* STOP = 10: two stop bits */
 #define USART_CR3_HDSEL (1U << 3)
+#define USART_CR3_DMAR (1U << 6)
+#define USART_CR3_DMAT (1U << 7)
+#define USART_CR3_DDRE (1U << 13)          /* USART v2: DMA requests masked after a reception error */
 #define USART_ISR_PE (1U << 0)
 #define USART_ISR_FE (1U << 1)
 #define USART_ISR_NE (1U << 2)
@@ -258,6 +261,13 @@
     ((t) == 1 ? 10U + (c) : (t) == 2 ? 17U + (c) : (t) == 3 ? 22U + (c) : (t) == 4 ? ((c) < 4 ? 28U + (c) : 0U) : \
      (t) == 5 ? 54U + (c) : (t) == 8 ? 46U + (c) : (t) == 15 ? ((c) == 1 ? 105U : 0U) :           \
      (t) == 16 ? ((c) == 1 ? 109U : 0U) : (t) == 17 ? ((c) == 1 ? 111U : 0U) : 0U)
+
+/* DMAMUX1 requests: USARTn / UARTn receive and transmit (RM0433 table 121); 0 where there is none. */
+#define DMAMUX_USART_RX(n)                                                                        \
+    ((n) == 1 ? 41U : (n) == 2 ? 43U : (n) == 3 ? 45U : (n) == 4 ? 63U : (n) == 5 ? 65U :          \
+     (n) == 6 ? 71U : (n) == 7 ? 79U : (n) == 8 ? 81U : 0U)
+#define DMAMUX_USART_TX(n) (DMAMUX_USART_RX(n) != 0U ? DMAMUX_USART_RX(n) + 1U : 0U)
+#define DMA_SCR_PL_VERY_HIGH (3U << 16)
 
 /* Cortex-M7 data cache: clean before a DMA reads memory the core wrote, invalidate before the
  * core reads memory a DMA wrote. */

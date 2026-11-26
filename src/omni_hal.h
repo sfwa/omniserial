@@ -91,9 +91,12 @@
  * ---- One-wire serial (OMNI_ESC_BOOT; a HAL without it sets OMNI_ESC_BOOT 0) ------------------
  *
  * Half-duplex asynchronous serial on one pin, 8N1, LSB first, idle high: what ESC bootloaders
- * speak on a motor signal line (src/esc_boot.h).  The pin is hw->timer_pin, or hw->tx_pin when
- * there is none; the port on it must be stopped first.  A HAL may bit-bang the link and block,
- * interrupts masked, for a whole exchange (ports/stm32 does): for the bench, not in flight.
+ * speak on a motor signal line (src/esc_boot.h).  The pin is hw->tx_pin when the port has a USART
+ * and a TX pin (a board can give a motor connector both: its timer channel for DShot and the USART
+ * that reaches the same pin), else hw->timer_pin; the port on it must be stopped first.  Each
+ * exchange blocks until it is done.  ports/stm32 runs it on the USART in single-wire mode, by DMA
+ * on H7, interrupts on; on a pin no USART reaches it bit-bangs, interrupts masked for the
+ * exchange: for the bench, not in flight.
  *
  * int omni_hal_onewire_attach(const omni_port_hw_t* hw);
  *     Take the pin as an input with its pull-up: the line idles high.

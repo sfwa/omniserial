@@ -55,6 +55,30 @@ uint16_t omni_esc_boot_read_message(uint16_t n, uint8_t out[4])
     return with_crc(out, 2);
 }
 
+uint16_t omni_esc_boot_buffer_message(uint16_t n, uint8_t out[6])
+{
+    if (n < 1U || n > 256U) return 0;
+    out[0] = 0xFE;
+    out[1] = 0;
+    out[2] = (uint8_t)(n >> 8);
+    out[3] = (uint8_t)(n & 0xFFU);
+    return with_crc(out, 4);
+}
+
+uint16_t omni_esc_boot_program_message(uint8_t out[4])
+{
+    out[0] = 0x01;
+    out[1] = 0x01;
+    return with_crc(out, 2);
+}
+
+uint16_t omni_esc_boot_erase_message(uint8_t out[4])
+{
+    out[0] = 0x02;
+    out[1] = 0x01;
+    return with_crc(out, 2);
+}
+
 uint16_t omni_esc_boot_restart_message(uint8_t out[4])
 {
     out[0] = 0;
@@ -80,18 +104,47 @@ int omni_esc_boot_read_reply(const uint8_t* reply, uint16_t reply_n, uint16_t n,
 /* ---- Sessions ------------------------------------------------------------------------------ */
 
 #if OMNI_PORTS
-/* The reply's first byte within 50 ms of the message, the rest without gaps of more than 3 ms. */
+/* The reply's first byte within 50 ms of the message, the rest without gaps of more than 3 ms.
+ * Flash takes longer: Betaflight's 4-way interface allows 3 s for a page erase and 500 ms for
+ * programming a buffer (EFM8 parts take tens of milliseconds). */
 #define FIRST_US 50000U
 #define GAP_US 3000U
+#define ERASE_US 3000000U
+#define PROGRAM_US 500000U
+/* Set buffer has no reply: a byte within this long is the bootloader refusing it. */
+#define QUIET_US 5000U
+/* Bytes sent per exchange: a HAL that bit-bangs masks interrupts for an exchange, 34 ms here. */
+#define PIECE 64U
+
+static int exchange_within(const omni_port_hw_t* hw, const uint8_t* msg, uint16_t n, uint8_t* rx, uint16_t max,
+                           uint32_t first_us, uint16_t* got)
+{
+    *got = 0;
+    const int r = omni_hal_onewire_exchange(hw, OMNI_ESC_BOOT_BAUD, msg, n, rx, max, first_us, GAP_US, got);
+    if (r != OMNI_OK && r != OMNI_E_RANGE) return r;
+    if (*got == 0U) return OMNI_E_TIMEOUT;
+    return r == OMNI_E_RANGE ? OMNI_E_RANGE : OMNI_OK;
+}
 
 static int exchange(const omni_port_hw_t* hw, const uint8_t* msg, uint16_t n, uint8_t* rx, uint16_t max,
                     uint16_t* got)
 {
-    *got = 0;
-    const int r = omni_hal_onewire_exchange(hw, OMNI_ESC_BOOT_BAUD, msg, n, rx, max, FIRST_US, GAP_US, got);
-    if (r != OMNI_OK && r != OMNI_E_RANGE) return r;
-    if (*got == 0U) return OMNI_E_TIMEOUT;
-    return r == OMNI_E_RANGE ? OMNI_E_RANGE : OMNI_OK;
+    return exchange_within(hw, msg, n, rx, max, FIRST_US, got);
+}
+
+/* A message answered by the acknowledgement alone, within first_us. */
+static int command(const omni_port_hw_t* hw, const uint8_t* msg, uint16_t n, uint32_t first_us)
+{
+    uint8_t rx[2];
+    uint16_t got;
+    const int r = exchange_within(hw, msg, n, rx, sizeof rx, first_us, &got);
+    return r != OMNI_OK ? r : omni_esc_boot_acknowledged(rx, got);
+}
+
+static int set_address(const omni_port_hw_t* hw, uint16_t address)
+{
+    uint8_t msg[6];
+    return command(hw, msg, omni_esc_boot_address_message(address, msg), FIRST_US);
 }
 
 int omni_esc_boot_connect(const omni_port_hw_t* hw, omni_esc_boot_info_t* info)
@@ -112,8 +165,7 @@ int omni_esc_boot_read(const omni_port_hw_t* hw, uint16_t address, uint8_t* out,
     uint16_t got;
     while (n != 0U) {
         const uint16_t k = (uint16_t)(n < (uint32_t)OMNI_ESC_BOOT_CHUNK ? n : (uint32_t)OMNI_ESC_BOOT_CHUNK);
-        int r = exchange(hw, msg, omni_esc_boot_address_message(address, msg), rx, 2, &got);
-        if (r == OMNI_OK) r = omni_esc_boot_acknowledged(rx, got);
+        int r = set_address(hw, address);
         if (r == OMNI_OK) r = exchange(hw, msg, omni_esc_boot_read_message(k, msg), rx, (uint16_t)(k + 4U), &got);
         if (r == OMNI_OK) r = omni_esc_boot_read_reply(rx, got, k, out);
         if (r != OMNI_OK) return r;
@@ -123,6 +175,86 @@ int omni_esc_boot_read(const omni_port_hw_t* hw, uint16_t address, uint8_t* out,
     }
     return OMNI_OK;
 }
+int omni_esc_boot_erase(const omni_port_hw_t* hw, uint16_t address)
+{
+    if (!hw) return OMNI_E_ARGUMENT;
+    uint8_t msg[4];
+    int r = set_address(hw, address);
+    if (r == OMNI_OK) r = command(hw, msg, omni_esc_boot_erase_message(msg), ERASE_US);
+    return r;
+}
+
+/* Up to 256 bytes into the bootloader's buffer: the set-buffer message (no reply), the bytes in
+ * pieces (no reply either: it waits for them, however slowly they come), their CRC (acknowledged). */
+static int fill_buffer(const omni_port_hw_t* hw, const uint8_t* data, uint16_t n)
+{
+    uint8_t msg[6], rx[2];
+    uint16_t got = 0;
+    int r = omni_hal_onewire_exchange(hw, OMNI_ESC_BOOT_BAUD, msg, omni_esc_boot_buffer_message(n, msg), rx, 1,
+                                      QUIET_US, GAP_US, &got);
+    if (r == OMNI_OK && got != 0U) r = OMNI_E_RANGE;                 /* refused: an error byte */
+    for (uint16_t i = 0; r == OMNI_OK && i < n; i = (uint16_t)(i + PIECE)) {
+        const uint16_t k = (uint16_t)((unsigned)(n - i) < PIECE ? (unsigned)(n - i) : PIECE);
+        r = omni_hal_onewire_exchange(hw, OMNI_ESC_BOOT_BAUD, data + i, k, rx, 0, 0, 0, &got);
+    }
+    if (r != OMNI_OK) return r;
+    const uint16_t crc = omni_crc16_a001(0, data, n);
+    msg[0] = (uint8_t)(crc & 0xFFU);
+    msg[1] = (uint8_t)(crc >> 8);
+    return command(hw, msg, 2, FIRST_US);
+}
+
+int omni_esc_boot_write(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n)
+{
+    if (!hw || !data || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
+    uint8_t msg[4];
+    while (n != 0U) {
+        const uint16_t k = (uint16_t)(n < (uint32_t)OMNI_ESC_BOOT_CHUNK ? n : (uint32_t)OMNI_ESC_BOOT_CHUNK);
+        int r = set_address(hw, address);                           /* first: it overwrites the count */
+        if (r == OMNI_OK) r = fill_buffer(hw, data, k);
+        if (r == OMNI_OK) r = command(hw, msg, omni_esc_boot_program_message(msg), PROGRAM_US);
+        if (r != OMNI_OK) return r;
+        address = (uint16_t)(address + k);
+        data += k;
+        n -= k;
+    }
+    return OMNI_OK;
+}
+
+int omni_esc_boot_verify(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n)
+{
+    if (!hw || !data || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
+    uint8_t got[OMNI_ESC_BOOT_CHUNK];
+    while (n != 0U) {
+        const uint16_t k = (uint16_t)(n < (uint32_t)OMNI_ESC_BOOT_CHUNK ? n : (uint32_t)OMNI_ESC_BOOT_CHUNK);
+        const int r = omni_esc_boot_read(hw, address, got, k);
+        if (r != OMNI_OK) return r;
+        for (uint16_t i = 0; i < k; i++) {
+            if (got[i] != data[i]) return OMNI_E_VERIFY;
+        }
+        address = (uint16_t)(address + k);
+        data += k;
+        n -= k;
+    }
+    return OMNI_OK;
+}
+
+int omni_esc_boot_flash(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n)
+{
+    if (!hw || !data || address % OMNI_ESC_BOOT_PAGE != 0U || n > 0x10000UL - address) return OMNI_E_ARGUMENT;
+    while (n != 0U) {
+        const uint32_t k = n < OMNI_ESC_BOOT_PAGE ? n : OMNI_ESC_BOOT_PAGE;
+        int r = omni_esc_boot_erase(hw, address);
+        if (r == OMNI_OK) r = omni_esc_boot_write(hw, address, data, k);
+        if (r == OMNI_OK) r = omni_esc_boot_verify(hw, address, data, k);
+        if (r != OMNI_OK) return r;
+        address = (uint16_t)(address + k);
+        data += k;
+        n -= k;
+    }
+    return OMNI_OK;
+}
+
 /* The restart message is four zero bytes, and so is any run of them: whatever the bootloader was
  * in the middle of (a stray byte can leave it reading a buffer of up to 256 bytes and its CRC), it
  * finishes or refuses that within 260 zeros, and the next four restart it.  Sent 66 at a time, so

@@ -204,6 +204,7 @@ static struct {
     uint8_t sent[OW_MAX][300];
     uint16_t sent_n[OW_MAX];
     int sends;
+    uint16_t max_ntx;                  /* the longest message sent in one exchange */
     uint8_t reply[OW_MAX][300];
     uint16_t reply_n[OW_MAX];
     int reply_framing[OW_MAX];
@@ -223,6 +224,177 @@ void omni_hal_onewire_release(const omni_port_hw_t* hw)
     ow.attached = 0;
 }
 
+/* ---- A model of the BLHeli bootloader (BLHeliBootLoad.inc), for host_onewire_emulate() ----- */
+
+static struct {
+    int on;
+    enum { BL_SIGN, BL_SIGN_CRC, BL_COMMAND, BL_DATA, BL_DATA_CRC, BL_RUNNING } state;
+    uint16_t boot_start, signature;
+    uint8_t flash[0x10000];
+    uint8_t stuck[0x10000];                /* bits that read 1 whatever is programmed */
+    uint8_t msg[6];
+    int msg_n, sign_n, data_n;
+    uint8_t xram[256];
+    uint16_t dptr, count;
+    uint16_t crc;                          /* over the bytes of the message being received */
+    uint8_t out[300];
+    int out_n;
+    int erases, programs;
+} bl;
+
+static uint16_t crc_a001(uint16_t c, uint8_t b)
+{
+    c ^= b;
+    for (int i = 0; i < 8; i++) c = (c & 1U) ? (uint16_t)((c >> 1) ^ 0xA001U) : (uint16_t)(c >> 1);
+    return c;
+}
+
+static void bl_put(uint8_t b)
+{
+    if (bl.out_n < (int)sizeof bl.out) bl.out[bl.out_n++] = b;
+}
+
+static void bl_main(uint8_t reply)
+{
+    bl_put(reply);
+    bl.state = BL_COMMAND;
+    bl.msg_n = 0;
+    bl.crc = 0;
+}
+
+static void bl_command(void)
+{
+    const uint8_t cmd = bl.msg[0], param = bl.msg[1];
+    const uint16_t word = (uint16_t)(bl.msg[2] << 8 | bl.msg[3]);
+    if (cmd == 0xFF) {                     /* set address (and, as the original does, the count) */
+        bl.dptr = bl.count = word;
+        bl_main(0x30);
+    } else if (cmd == 0xFE) {              /* set buffer: the bytes follow, then their CRC */
+        bl.count = word;
+        bl.data_n = 0;
+        bl.crc = 0;
+        bl.state = bl.count ? BL_DATA : BL_DATA_CRC;
+    } else if (cmd == 0x00) {
+        if (param == 0) {                  /* restart: identification again */
+            bl.state = BL_SIGN;
+            bl.sign_n = 0;
+            bl.crc = 0;
+        } else {
+            bl.state = BL_RUNNING;
+        }
+    } else if (cmd == 0x01 || cmd == 0x02) {
+        if (bl.dptr >= bl.boot_start) {
+            bl_main(0xC5);
+            return;
+        }
+        if (cmd == 0x02) {
+            memset(bl.flash + (bl.dptr & ~0x1FFU), 0xFF, 0x200);
+            bl.erases++;
+        } else {
+            for (unsigned i = 0; i < bl.count; i++, bl.dptr++) {
+                if ((bl.dptr >> 8) >= (bl.boot_start >> 8)) continue;   /* skipped, not written */
+                bl.flash[bl.dptr] &= bl.xram[i & 0xFFU];
+            }
+            bl.programs++;
+        }
+        bl_main(0x30);
+    } else if (cmd == 0x03) {
+        uint16_t c = 0;
+        for (unsigned i = 0; i < (param ? param : 256U); i++) {
+            const uint8_t b = (uint8_t)(bl.flash[bl.dptr] | bl.stuck[bl.dptr]);
+            bl.dptr++;
+            bl_put(b);
+            c = crc_a001(c, b);
+        }
+        bl_put((uint8_t)(c & 0xFFU));
+        bl_put((uint8_t)(c >> 8));
+        bl_main(0x30);
+    } else {
+        bl_main(0xC1);
+    }
+}
+
+static void bl_byte(uint8_t b)
+{
+    static const char sign[] = "BLHeli";
+    switch (bl.state) {
+    case BL_SIGN:
+        if (b == (uint8_t)sign[bl.sign_n]) {
+            bl.crc = crc_a001(bl.crc, b);
+            if (++bl.sign_n == 6) {
+                bl.state = BL_SIGN_CRC;
+                bl.msg_n = 0;
+            }
+        } else {
+            bl.sign_n = 0;
+            bl.crc = 0;
+            if (b == 'B') {
+                bl.sign_n = 1;
+                bl.crc = crc_a001(0, b);
+            }
+        }
+        return;
+    case BL_SIGN_CRC:
+        bl.msg[bl.msg_n++] = b;
+        if (bl.msg_n < 2) return;
+        if ((uint16_t)(bl.msg[0] | bl.msg[1] << 8) != bl.crc) {
+            bl.state = BL_SIGN;
+            bl.sign_n = 0;
+            bl.crc = 0;
+            return;
+        }
+        bl_put('4'), bl_put('7'), bl_put('1'), bl_put('d');
+        bl_put((uint8_t)(bl.signature >> 8)), bl_put((uint8_t)(bl.signature & 0xFFU));
+        bl_put(6), bl_put(1);
+        bl_main(0x30);
+        return;
+    case BL_COMMAND: {
+        bl.msg[bl.msg_n++] = b;
+        const int need = bl.msg[0] >= 0xFE ? 6 : 4;
+        if (bl.msg_n < need) {
+            if (bl.msg_n <= need - 2) bl.crc = crc_a001(bl.crc, b);
+            return;
+        }
+        if ((uint16_t)(bl.msg[need - 2] | bl.msg[need - 1] << 8) != bl.crc) bl_main(0xC2);
+        else bl_command();
+        return;
+    }
+    case BL_DATA:
+        bl.xram[bl.data_n & 0xFF] = b;
+        bl.crc = crc_a001(bl.crc, b);
+        if (++bl.data_n == bl.count) {
+            bl.state = BL_DATA_CRC;
+            bl.msg_n = 0;
+        }
+        return;
+    case BL_DATA_CRC:
+        bl.msg[bl.msg_n++] = b;
+        if (bl.msg_n < 2) return;
+        bl_main((uint16_t)(bl.msg[0] | bl.msg[1] << 8) == bl.crc ? 0x30 : 0xC2);
+        return;
+    case BL_RUNNING:
+        return;
+    }
+}
+
+/* From now on the link is a BLHeli bootloader with this signature and boot segment, flash erased. */
+void host_onewire_emulate(uint16_t signature, uint16_t boot_start)
+{
+    memset(&bl, 0, sizeof bl);
+    memset(bl.flash, 0xFF, sizeof bl.flash);
+    bl.on = 1;
+    bl.signature = signature;
+    bl.boot_start = boot_start;
+}
+
+void host_onewire_flash_set(uint16_t address, const uint8_t* data, int n) { memcpy(bl.flash + address, data, (size_t)n); }
+void host_onewire_flash_get(uint16_t address, uint8_t* out, int n) { memcpy(out, bl.flash + address, (size_t)n); }
+void host_onewire_stuck(uint16_t address, uint8_t bits) { bl.stuck[address] = bits; }
+/* 0 identifying, 1 command loop, 2 running the firmware; erases and programs so far */
+int host_onewire_state(void) { return bl.state == BL_RUNNING ? 2 : bl.state == BL_SIGN || bl.state == BL_SIGN_CRC ? 0 : 1; }
+int host_onewire_erases(void) { return bl.erases; }
+int host_onewire_programs(void) { return bl.programs; }
+
 int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
                               uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
 {
@@ -230,11 +402,20 @@ int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uin
     (void)first_us;
     (void)gap_us;
     ow.baud = baud;
+    if (ntx > ow.max_ntx) ow.max_ntx = ntx;
     if (ow.sends < OW_MAX) {
         memcpy(ow.sent[ow.sends], tx, ntx);
         ow.sent_n[ow.sends++] = ntx;
     }
     *received = 0;
+    if (bl.on) {
+        bl.out_n = 0;
+        for (uint16_t i = 0; i < ntx; i++) bl_byte(tx[i]);
+        const uint16_t n = bl.out_n < max_rx ? (uint16_t)bl.out_n : max_rx;
+        memcpy(rx, bl.out, n);
+        *received = n;
+        return OMNI_OK;
+    }
     if (ow.next >= ow.replies) return OMNI_OK;   /* nothing answers */
     const int k = ow.next++;
     const uint16_t n = ow.reply_n[k] < max_rx ? ow.reply_n[k] : max_rx;
@@ -251,7 +432,11 @@ int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_
     return OMNI_OK;
 }
 
-void host_onewire_reset(void) { memset(&ow, 0, sizeof ow); }
+void host_onewire_reset(void)
+{
+    memset(&ow, 0, sizeof ow);
+    bl.on = 0;
+}
 
 /* The next exchange's reply (framing: end it with a framing error). */
 void host_onewire_reply(const uint8_t* data, int n, int framing)
@@ -271,4 +456,5 @@ int host_onewire_sent(int k, uint8_t* out)
 }
 
 int host_onewire_sends(void) { return ow.sends; }
+int host_onewire_max_sent(void) { return ow.max_ntx; }
 uint32_t host_onewire_baud(void) { return ow.baud; }

@@ -53,7 +53,7 @@ def usart_v2(h7):
     return [('USART_' + f, 'offsetof(USART_TypeDef, %s)' % f) for f in ('CR1', 'CR2', 'CR3', 'BRR', 'ISR', 'ICR', 'RDR', 'TDR')] + \
         [(n, n) for n in ('USART_CR1_UE', 'USART_CR1_M0', 'USART_CR1_RE', 'USART_CR1_TE', 'USART_CR1_IDLEIE', 'USART_CR1_TCIE',
                           'USART_CR1_PS', 'USART_CR1_PCE', 'USART_CR2_STOP_1', 'USART_CR2_RXINV', 'USART_CR2_TXINV',
-                          'USART_CR3_HDSEL', 'USART_ISR_PE', 'USART_ISR_FE', 'USART_ISR_NE', 'USART_ISR_ORE', 'USART_ISR_IDLE',
+                          'USART_CR3_HDSEL', 'USART_CR3_DMAR', 'USART_CR3_DMAT', 'USART_CR3_DDRE', 'USART_ISR_PE', 'USART_ISR_FE', 'USART_ISR_NE', 'USART_ISR_ORE', 'USART_ISR_IDLE',
                           'USART_ISR_TC', 'USART_ICR_PECF', 'USART_ICR_FECF', 'USART_ICR_ORECF',
                           'USART_ICR_IDLECF', 'USART_ICR_TCCF')] + \
         [('USART_ICR_NECF', 'USART_ICR_NECF' if h7 else 'USART_ICR_NCF'), ('USART_CR1_RXNEIE', rxneie), ('USART_CR1_TXEIE', txeie), ('USART_ISR_RXNE', rxne), ('USART_ISR_TXE', txe)]
@@ -62,7 +62,8 @@ def usart_v2(h7):
 USART_V1 = [('USART1_' + f, 'offsetof(USART_TypeDef, %s)' % f) for f in ('SR', 'DR', 'BRR', 'CR1', 'CR2', 'CR3')] + \
     [('USART1_CR1_UE', 'USART_CR1_UE'), ('USART1_CR1_M', 'USART_CR1_M')] + \
     [(n, n) for n in ('USART_CR1_RE', 'USART_CR1_TE', 'USART_CR1_IDLEIE', 'USART_CR1_RXNEIE', 'USART_CR1_TCIE',
-                      'USART_CR1_TXEIE', 'USART_CR1_PS', 'USART_CR1_PCE', 'USART_CR2_STOP_1', 'USART_CR3_HDSEL')] + \
+                      'USART_CR1_TXEIE', 'USART_CR1_PS', 'USART_CR1_PCE', 'USART_CR2_STOP_1', 'USART_CR3_HDSEL',
+                      'USART_CR3_DMAR', 'USART_CR3_DMAT')] + \
     [('USART_ISR_' + f, 'USART_SR_' + g) for f, g in (('PE', 'PE'), ('FE', 'FE'), ('NE', 'NE'), ('ORE', 'ORE'),
                                                       ('IDLE', 'IDLE'), ('RXNE', 'RXNE'), ('TC', 'TC'), ('TXE', 'TXE'))]
 
@@ -78,12 +79,14 @@ H7_DMA = [('STM32_DMA1', 'DMA1_BASE'), ('STM32_DMA2', 'DMA2_BASE'), ('STM32_DMAM
           ('DMA_SCR_EN', 'DMA_SxCR_EN'), ('DMA_SCR_TEIE', 'DMA_SxCR_TEIE'), ('DMA_SCR_TCIE', 'DMA_SxCR_TCIE'),
           ('DMA_SCR_DIR_M2P', 'DMA_SxCR_DIR_0'), ('DMA_SCR_MINC', 'DMA_SxCR_MINC'), ('DMA_SCR_PSIZE_32', 'DMA_SxCR_PSIZE_1'),
           ('DMA_SCR_MSIZE_32', 'DMA_SxCR_MSIZE_1'), ('DMA_SCR_PL_HIGH', 'DMA_SxCR_PL_1'),
+          ('DMA_SCR_PL_VERY_HIGH', 'DMA_SxCR_PL'),
           ('DMAMUX_CCR(0) + STM32_DMAMUX1', 'DMAMUX1_Channel0_BASE'),
           ('DMAMUX_CCR(9) + STM32_DMAMUX1', 'DMAMUX1_Channel9_BASE'),
           ('RCC_AHB1ENR_DMA1EN', 'RCC_AHB1ENR_DMA1EN'), ('RCC_AHB1ENR_DMA2EN', 'RCC_AHB1ENR_DMA2EN'),
           ('&RCC_AHB1ENR', '(RCC_BASE + offsetof(RCC_TypeDef, AHB1ENR))'),
           ('&SCB_CCR', '(SCB_BASE + offsetof(SCB_Type, CCR))'), ('SCB_CCR_DC', 'SCB_CCR_DC_Msk'),
-          ('&SCB_DCCMVAC', '(SCB_BASE + offsetof(SCB_Type, DCCMVAC))')]
+          ('&SCB_DCCMVAC', '(SCB_BASE + offsetof(SCB_Type, DCCMVAC))'),
+          ('&SCB_DCIMVAC', '(SCB_BASE + offsetof(SCB_Type, DCIMVAC))')]
 for s in range(8):
     H7_DMA += [('(DMA_TCIF << DMA_FLAGS_SHIFT(%d))' % s, 'DMA_%sISR_TCIF%d' % ('L' if s < 4 else 'H', s)),
                ('(DMA_ALL_FLAGS << DMA_FLAGS_SHIFT(%d))' % s,
@@ -162,6 +165,11 @@ def dmamux_checks(hal_dma):
     for t in (1, 2, 3, 4, 5, 8, 15, 16, 17):
         for ch in range(1, 5):
             pairs.append(('DMAMUX_TIM_CH(%d, %d)' % (t, ch), str(req.get((t, ch), 0))))
+    usart = {(k, int(n), d): int(v) for k, n, d, v in re.findall(r'#define DMA_REQUEST_(USART|UART)(\d+)_(RX|TX)\s+(\d+)U', text)}
+    for n in range(1, 9):
+        kind = 'UART' if n in (4, 5, 7, 8) else 'USART'
+        for d in ('RX', 'TX'):
+            pairs.append(('DMAMUX_USART_%s(%d)' % (d, n), str(usart.get((kind, n, d), 0))))
     return pairs
 
 

@@ -17,9 +17,22 @@
  * command, which puts it back where DShot starts the firmware again (as Betaflight's 4-way
  * interface does).
  *
- * Only reading is here: connect, set address, read flash, restart.  The codec builds messages and
- * checks replies without I/O; the sessions (with OMNI_PORTS) send them over the HAL's one-wire
- * link (omni_hal_onewire_*, src/omni_hal.h), which may block for each exchange.
+ * Commands (BLHeliBootLoad.inc): set address (0xFF 0 high low), set buffer (0xFE 0 count-high
+ * count-low, no reply, then the bytes and their CRC, acknowledged), program (0x01 0x01: the buffer
+ * to flash from the address set), erase (0x02 0x01: the flash page holding the address set), read
+ * (0x03 count), run (0x00 0x01) and restart (0x00 0x00).  Set address must come before set buffer,
+ * whose count it overwrites.  Programming only clears bits, so a page is erased before it is
+ * written.  The bootloader refuses to erase or program its own pages (OMNI_ESC_BOOT_ERROR_PROG):
+ * from 0x1C00 on 8 KB EFM8BB21 parts, from 0xF000 on EFM8BB51.
+ *
+ * The ESC's settings (BLHeli_S's and Bluejay's "EEPROM") are a flash page of their own: 0x1A00 on
+ * EFM8BB21, 0x3000 for Bluejay on EFM8BB51.  Configuring an ESC is reading that page, changing it
+ * and flashing it back whole; reflashing is flashing the firmware's pages, the settings' left
+ * alone or rewritten.  The settings' layout is the firmware's, not here.
+ *
+ * The codec builds messages and checks replies without I/O; the sessions (with OMNI_PORTS) send
+ * them over the HAL's one-wire link (omni_hal_onewire_*, src/omni_hal.h), which blocks for each
+ * exchange.
  */
 #ifndef OMNI_ESC_BOOT_H
 #define OMNI_ESC_BOOT_H
@@ -30,6 +43,8 @@
 #define OMNI_ESC_BOOT_ACK 0x30U
 #define OMNI_ESC_BOOT_ERROR_COMMAND 0xC1U
 #define OMNI_ESC_BOOT_ERROR_CRC 0xC2U
+#define OMNI_ESC_BOOT_ERROR_PROG 0xC5U     /* erase or program of the bootloader's own pages */
+#define OMNI_ESC_BOOT_PAGE 512U            /* EFM8 flash page: what an erase clears */
 #define OMNI_ESC_BOOT_CONNECT_SIZE 17U     /* the connect message */
 #define OMNI_ESC_BOOT_INFO_SIZE 9U         /* its reply, acknowledgement included */
 
@@ -50,6 +65,12 @@ int omni_esc_boot_info(const uint8_t* reply, uint16_t n, omni_esc_boot_info_t* o
 uint16_t omni_esc_boot_address_message(uint16_t address, uint8_t out[6]);
 /* Read n bytes (1 to 256) from the address set; 0 (nothing built) outside that. */
 uint16_t omni_esc_boot_read_message(uint16_t n, uint8_t out[4]);
+/* Set the buffer to the next n bytes sent (1 to 256); no reply.  0 (nothing built) outside that. */
+uint16_t omni_esc_boot_buffer_message(uint16_t n, uint8_t out[6]);
+/* Program the buffer to flash from the address set; acknowledged once written. */
+uint16_t omni_esc_boot_program_message(uint8_t out[4]);
+/* Erase the flash page holding the address set; acknowledged once erased. */
+uint16_t omni_esc_boot_erase_message(uint8_t out[4]);
 /* Restart the bootloader: command 0 with parameter 0, CRC 0 (four zero bytes); no reply. */
 uint16_t omni_esc_boot_restart_message(uint8_t out[4]);
 /* OMNI_OK if the reply is the acknowledgement alone. */
@@ -68,6 +89,18 @@ int omni_esc_boot_read_reply(const uint8_t* reply, uint16_t reply_n, uint16_t n,
 int omni_esc_boot_connect(const omni_port_hw_t* hw, omni_esc_boot_info_t* info);
 /* n bytes of flash from address, in exchanges of OMNI_ESC_BOOT_CHUNK bytes; after a connect. */
 int omni_esc_boot_read(const omni_port_hw_t* hw, uint16_t address, uint8_t* out, uint32_t n);
+/* Erase the flash page (OMNI_ESC_BOOT_PAGE) holding address.  OMNI_E_RANGE when the bootloader
+ * refuses (its own pages). */
+int omni_esc_boot_erase(const omni_port_hw_t* hw, uint16_t address);
+/* Program n bytes to flash from address, in pieces of up to OMNI_ESC_BOOT_CHUNK; the flash there
+ * must be erased (programming only clears bits).  Not read back: see omni_esc_boot_verify(). */
+int omni_esc_boot_write(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n);
+/* Read n bytes from address and compare them with data: OMNI_E_VERIFY if they differ. */
+int omni_esc_boot_verify(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n);
+/* Replace flash from address (on a page boundary) with data: every page the n bytes reach is erased,
+ * written and read back, one page at a time.  A last page that data does not fill is left erased
+ * (0xFF) beyond it.  OMNI_E_ARGUMENT for an address off a page boundary. */
+int omni_esc_boot_flash(const omni_port_hw_t* hw, uint16_t address, const uint8_t* data, uint32_t n);
 /* End a session: the bootloader restarts, and DShot frames will start the ESC's firmware again.
  * Sends a run of zero bytes, so that it also restarts a bootloader that stray edges (a line
  * measurement, a glitch) left in the middle of a command. */

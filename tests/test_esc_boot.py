@@ -62,6 +62,20 @@ class Codec(unittest.TestCase):
         self.assertEqual(L.t_esc_read_message(0, out), 0)
         self.assertEqual(L.t_esc_read_message(257, out), 0)
 
+    def test_write_and_erase_messages(self):
+        out = buf(6)
+        self.assertEqual(L.t_esc_buffer_message(64, out), 6)
+        self.assertEqual(bytes(out), with_crc([0xFE, 0x00, 0x00, 64]))
+        self.assertEqual(L.t_esc_buffer_message(256, out), 6)
+        self.assertEqual(bytes(out), with_crc([0xFE, 0x00, 0x01, 0x00]))
+        self.assertEqual(L.t_esc_buffer_message(0, out), 0)
+        self.assertEqual(L.t_esc_buffer_message(257, out), 0)
+        out = buf(4)
+        self.assertEqual(L.t_esc_program_message(out), 4)
+        self.assertEqual(bytes(out), with_crc([0x01, 0x01]))
+        self.assertEqual(L.t_esc_erase_message(out), 4)
+        self.assertEqual(bytes(out), with_crc([0x02, 0x01]))
+
     def test_restart_message(self):
         out = buf(4)
         self.assertEqual(L.t_esc_restart_message(out), 4)
@@ -141,6 +155,100 @@ class Sessions(unittest.TestCase):
         self.assertEqual(L.t_esc_read(0xFFF0, out, 64), omni.E_ARGUMENT)   # past the 16-bit space
         self.assertEqual(L.t_esc_read(1, out, 0xFFFFFFFF), omni.E_ARGUMENT)  # not wrapped round to 0
         self.assertEqual(self.sent(), [])
+
+    def test_write_on_the_wire(self):
+        # Set address (acknowledged), set buffer (no reply), the bytes, their CRC (acknowledged),
+        # program (acknowledged), as Betaflight's 4-way interface sends them.
+        for r in (b'\x30', b'', b'', b'\x30', b'\x30'):
+            self.reply(r)
+        data = bytes(range(40))
+        self.assertEqual(L.t_esc_write(0x1A00, data, len(data)), omni.OK)
+        c = crc(data)
+        self.assertEqual(self.sent(), [with_crc([0xFF, 0, 0x1A, 0x00]), with_crc([0xFE, 0, 0, 40]), data,
+                                       bytes([c & 0xFF, c >> 8]), with_crc([0x01, 0x01])])
+
+    def test_refused_buffer(self):
+        self.reply(b'\x30')
+        self.reply(b'\xc2')                 # an answer to set buffer is a refusal
+        self.assertEqual(L.t_esc_write(0x1A00, bytes(8), 8), omni.E_RANGE)
+
+    def test_erase_on_the_wire(self):
+        self.reply(b'\x30')
+        self.reply(b'\x30')
+        self.assertEqual(L.t_esc_erase(0x1A00), omni.OK)
+        self.assertEqual(self.sent(), [with_crc([0xFF, 0, 0x1A, 0x00]), with_crc([0x02, 0x01])])
+        L.host_onewire_reset()
+        self.reply(b'\x30')
+        self.reply(b'\xc5')                 # its own pages
+        self.assertEqual(L.t_esc_erase(0x1C00), omni.E_RANGE)
+
+
+def flash_get(address, n):
+    out = buf(n)
+    L.host_onewire_flash_get(address, out, n)
+    return bytes(out)
+
+
+class Bootloader(unittest.TestCase):
+    """Against a model of the bootloader as BLHeliBootLoad.inc has it (tests/host_hal.c): an
+    EFM8BB21 with its bootloader from 0x1C00 and BLHeli_S settings at 0x1A00."""
+
+    def setUp(self):
+        L.host_onewire_reset()
+        L.host_onewire_emulate(0xE8B2, 0x1C00)
+        out = (ctypes.c_uint32 * 7)()
+        self.assertEqual(L.t_esc_connect(out), omni.OK)
+        self.assertEqual(list(out[4:]), [0xE8B2, 6, 1])
+
+    def test_configure(self):
+        """Read the settings page, change it, flash it back; the firmware below is untouched."""
+        firmware = bytes((i * 13 + 5) & 0xFF for i in range(0x1A00))
+        settings = bytes((i * 3) & 0xFF for i in range(512))
+        L.host_onewire_flash_set(0, firmware, len(firmware))
+        L.host_onewire_flash_set(0x1A00, settings, 512)
+        page = buf(512)
+        self.assertEqual(L.t_esc_read(0x1A00, page, 512), omni.OK)
+        self.assertEqual(bytes(page), settings)
+        changed = bytearray(page)
+        changed[0x00:0x04] = b'\x10\x20\x30\x40'
+        changed[0x40] = 0xFF                 # bits set again: only an erase can do that
+        self.assertEqual(L.t_esc_flash(0x1A00, bytes(changed), 512), omni.OK)
+        self.assertEqual(flash_get(0x1A00, 512), bytes(changed))
+        self.assertEqual(flash_get(0, 0x1A00), firmware)
+        self.assertEqual(L.host_onewire_erases(), 1)
+        self.assertEqual(L.t_esc_restart(), omni.OK)
+        self.assertEqual(L.host_onewire_state(), 0)       # back to where DShot starts the firmware
+
+    def test_reflash(self):
+        old = bytes(0x1A00)
+        L.host_onewire_flash_set(0, old, len(old))
+        image = bytes((i * 7 + 1) & 0xFF for i in range(0x1A00 - 100))   # its last page part full
+        self.assertEqual(L.t_esc_flash(0, image, len(image)), omni.OK)
+        self.assertEqual(flash_get(0, len(image)), image)
+        self.assertEqual(flash_get(len(image), 100), b'\xff' * 100)      # the rest of that page erased
+        self.assertEqual(L.host_onewire_erases(), 13)
+        self.assertLessEqual(L.host_onewire_max_sent(), 64)             # short exchanges only
+
+    def test_write_needs_erased_flash(self):
+        L.host_onewire_flash_set(0x0400, bytes(64), 64)
+        data = b'\xa5' * 64
+        self.assertEqual(L.t_esc_write(0x0400, data, 64), omni.OK)
+        self.assertEqual(L.t_esc_verify(0x0400, data, 64), omni.E_VERIFY)   # 0 & 0xA5 is 0
+        self.assertEqual(L.t_esc_erase(0x0400), omni.OK)
+        self.assertEqual(L.t_esc_write(0x0400, data, 64), omni.OK)
+        self.assertEqual(L.t_esc_verify(0x0400, data, 64), omni.OK)
+
+    def test_read_back_catches_a_bad_cell(self):
+        L.host_onewire_stuck(0x0213, 0x04)
+        self.assertEqual(L.t_esc_flash(0x0200, bytes(512), 512), omni.E_VERIFY)
+
+    def test_bootloader_pages_refused(self):
+        self.assertEqual(L.t_esc_erase(0x1C00), omni.E_RANGE)
+        self.assertEqual(L.t_esc_flash(0x1C00, bytes(512), 512), omni.E_RANGE)
+        self.assertEqual(L.t_esc_flash(0x1A10, bytes(16), 16), omni.E_ARGUMENT)   # off a page boundary
+        self.assertEqual(L.t_esc_flash(0xFE00, bytes(1024), 1024), omni.E_ARGUMENT)
+        # Still in the command loop after the refusals.
+        self.assertEqual(L.t_esc_flash(0x0000, bytes(512), 512), omni.OK)
 
 
 if __name__ == '__main__':

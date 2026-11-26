@@ -25,6 +25,10 @@
  * vectors in the NVIC itself, at the priorities it chooses (the HAL never touches the NVIC).  Each
  * omni_port_hw_t's user field points to its omni_port_t.
  *
+ * The ESC bootloader link (OMNI_ESC_BOOT) also needs OMNI_STM32_CPU_HZ, the core clock its waits
+ * are timed by; it may define OMNI_STM32_ONEWIRE_WAIT() (a yield, say), run while an exchange on a
+ * USART waits.
+ *
  * Interrupt work: a received byte, a captured edge, a sent byte, each is one interrupt.  At 420000
  * baud that is 42000 a second per port; edge capture (RC input) is an interrupt per edge.  DShot
  * frames and their bidirectional replies go by DMA: per frame, a DMA interrupt at its end, a timer

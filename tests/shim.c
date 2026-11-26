@@ -322,3 +322,10 @@ int t_esc_connect(uint32_t out[7])
 }
 
 int t_esc_read(uint16_t address, uint8_t* out, uint32_t n) { return omni_esc_boot_read(&esc_hw, address, out, n); }
+int t_esc_buffer_message(uint16_t n, uint8_t* out) { return omni_esc_boot_buffer_message(n, out); }
+int t_esc_program_message(uint8_t* out) { return omni_esc_boot_program_message(out); }
+int t_esc_erase_message(uint8_t* out) { return omni_esc_boot_erase_message(out); }
+int t_esc_erase(uint16_t address) { return omni_esc_boot_erase(&esc_hw, address); }
+int t_esc_write(uint16_t address, const uint8_t* data, uint32_t n) { return omni_esc_boot_write(&esc_hw, address, data, n); }
+int t_esc_verify(uint16_t address, const uint8_t* data, uint32_t n) { return omni_esc_boot_verify(&esc_hw, address, data, n); }
+int t_esc_flash(uint16_t address, const uint8_t* data, uint32_t n) { return omni_esc_boot_flash(&esc_hw, address, data, n); }
