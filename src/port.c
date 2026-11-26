@@ -152,6 +152,10 @@ omni_port_config_t omni_port_defaults(uint8_t role)
     c.ibus_variant = OMNI_IBUS_14CH;
     c.link_timeout_ms = OMNI_LINK_TIMEOUT_MS;
     c.srxl2_policy = OMNI_SRXL2_PASSIVE;
+#if OMNI_DSHOT
+    c.dshot_zero = OMNI_DSHOT_ZERO_DEFAULT;
+    c.dshot_one = OMNI_DSHOT_ONE_DEFAULT;
+#endif
     return c;
 }
 
@@ -464,6 +468,9 @@ static int check(const omni_port_hw_t* hw, const omni_port_config_t* c, uint8_t 
         if (c->role == OMNI_ROLE_ACTUATOR) {
             if ((bit & OMNI_PROTOS_DSHOT) && (c->rate != OMNI_DSHOT150 && c->rate != OMNI_DSHOT300 && c->rate != OMNI_DSHOT600))
                 return OMNI_E_ARGUMENT;
+            if ((bit & OMNI_PROTOS_DSHOT) && !(c->dshot_zero == 0U && c->dshot_one == 0U) &&
+                (c->dshot_zero < 100U || c->dshot_zero >= c->dshot_one || c->dshot_one > 900U))
+                return OMNI_E_ARGUMENT;
             if ((bit & OMNI_PROTOS_DSHOT) && hw->dma == 0U) return OMNI_E_UNSUPPORTED;
         }
     }
@@ -477,7 +484,10 @@ static int start_output(omni_port_t* p)
     if (OMNI_PROTO_BIT(c->protocol) & OMNI_PROTOS_DSHOT) {
         const bool bidir = c->protocol == OMNI_PROTO_DSHOT_BIDIR;
         int r = omni_hal_waveform_start(p->hw, 1000000U / c->rate, bidir, &p->clock);
-        if (r == OMNI_OK) r = omni_dshot_timing(c->rate, p->clock.hz, &p->dshot_timing);
+        const bool defaults = c->dshot_zero == 0U && c->dshot_one == 0U;
+        if (r == OMNI_OK)
+            r = omni_dshot_timing(c->rate, p->clock.hz, defaults ? OMNI_DSHOT_ZERO_DEFAULT : c->dshot_zero,
+                                  defaults ? OMNI_DSHOT_ONE_DEFAULT : c->dshot_one, &p->dshot_timing);
         if (r == OMNI_OK) p->status.dshot_rate = c->rate;
         return r;
     }

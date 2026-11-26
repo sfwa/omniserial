@@ -430,7 +430,8 @@ class Outputs(unittest.TestCase):
         cmp = p.compare()
         bit = 48000000 // 600000
         frame = omni.dshot_frame(1046)
-        expect = [(bit * 3 + 4) // 4 if (frame >> (15 - i)) & 1 else (bit * 3 + 4) // 8 for i in range(16)] + [0]
+        # 35 % and 70 % of the bit (what BLHeli_S and Bluejay decode reliably; dshot.c says why).
+        expect = [(bit * 14 + 10) // 20 if (frame >> (15 - i)) & 1 else (bit * 7 + 10) // 20 for i in range(16)] + [0]
         self.assertEqual(len(cmp), 17)
         self.assertEqual(cmp[16], 0)
         for i in range(16):
@@ -438,6 +439,21 @@ class Outputs(unittest.TestCase):
         t = p.timer_state()
         self.assertEqual((t['inverted'], t['then_capture'], t['bit_ns']), (0, 0, 1666))
         self.assertEqual(p.L.t_dshot(0, 2048, 0, 1), omni.E_RANGE)
+
+    def test_dshot_widths_configurable(self):
+        bit = 48000000 // 600000
+        frame = omni.dshot_frame(1046)
+        for zero, one in ((375, 750), (364, 727), (300, 800)):
+            p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT, rate=600, dma=1, dshot_zero=zero, dshot_one=one)
+            self.assertEqual(p.result, omni.OK)
+            self.assertEqual(p.L.t_dshot(0, 1046, 0, 1), omni.OK)
+            cmp = p.compare()
+            for i in range(16):
+                width = one if (frame >> (15 - i)) & 1 else zero
+                self.assertAlmostEqual(cmp[i], bit * width / 1000, delta=0.5)
+        for zero, one in ((50, 700), (350, 350), (700, 350), (350, 950)):
+            p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT, rate=600, dma=1, dshot_zero=zero, dshot_one=one)
+            self.assertEqual(p.result, omni.E_ARGUMENT, (zero, one))
 
     def test_bidirectional_replies_and_edt(self):
         p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT_BIDIR, rate=300, dma=1)

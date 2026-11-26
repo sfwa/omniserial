@@ -471,6 +471,12 @@ static void channel_output(tim_state_t* t, uint8_t n)
     channel_t* c = &t->ch[n - 1U];
     R(t->base, TIM_DIER) &= ~(TIM_DIER_CC1IE << (n - 1U));
     R(t->base, TIM_CCER) &= ~(0xFU << ccer_shift(n));
+    /* Force OCxREF inactive before PWM mode.  While the channel captured, its input filter bits
+     * (IC1F = 1) read as OC1M = 001, "active on match", so the counter passing CCR left OCxREF
+     * active; PWM mode alone keeps it until the next compare, and the enabled (inverted) output
+     * would sit low for up to a bit before the frame: an extra pulse the ESC counts.  CCR is
+     * written once the channel is an output (it is read-only while capturing). */
+    *ccmr(t->base, n) = (*ccmr(t->base, n) & ~(0xFFU << ccmr_shift(n))) | (TIM_CCMR1_OC1M_FORCE_INACTIVE << ccmr_shift(n));
     R(t->base, TIM_CCR1 + 4U * (n - 1U)) = 0;
     *ccmr(t->base, n) = (*ccmr(t->base, n) & ~(0xFFU << ccmr_shift(n))) |
                         ((TIM_CCMR1_OC1M_PWM1 | TIM_CCMR1_OC1PE) << ccmr_shift(n));

@@ -17,12 +17,15 @@ Status: everything above the hardware contract is tested on a host simulation (6
 against independent encoders, ports end to end on a simulated wire including detection, SRXL2
 against Spektrum's reference device code, and build variants).  The STM32 HAL and the Lucid H7
 example build for every board and the HAL's register definitions are checked against ST's CMSIS
-headers and the H7 DMA request numbers against ST's HAL.  **None of it has run on hardware yet.**
+headers and the H7 DMA request numbers against ST's HAL.  On hardware so far: plain and
+bidirectional DShot (with eRPM replies) on a TBS Lucid H7 (in [airside](https://github.com/sfwa/airside))
+driving a Bluejay 0.21.1-RC1 4-in-1 ESC; the rest has not run on hardware yet.
 
 ## Contents
 
 - [Protocols](#protocols) · [Roles](#roles) · [Detection](#detection)
-- [Using it](#using-it) · [The hardware contract](#the-hardware-contract) · [STM32](#stm32)
+- [Using it](#using-it) · [DShot pulse widths](#dshot-pulse-widths)
+- [The hardware contract](#the-hardware-contract) · [STM32](#stm32)
 - [Boards](#boards) · [Configuration](#configuration) · [Building and testing](#building-and-testing)
 - [Size](#size) · [Limitations](#limitations)
 
@@ -108,6 +111,27 @@ timer time bases at different rates, DMA routes) before any is started.  Outputs
 `omni_port_pulse()`, `omni_port_dshot()`, `omni_port_send_channels()`, `omni_port_send()`,
 `omni_port_srxl2_telemetry()`, `omni_port_ibus_sensors()`.
 
+## DShot pulse widths
+
+A DShot bit is a pulse of nominally 37.5 % (0) or 75 % (1) of the bit time, but ESC firmware
+decodes the pulse against thresholds of its own, so what works depends on it.  The widths sent are
+`omni_port_config_t.dshot_zero` and `dshot_one`, per mille of the bit (0 and 0: the default); the
+presets are in `src/dshot.h`:
+
+| Preset (zero, one) | | Suits |
+| --- | --- | --- |
+| `OMNI_DSHOT_*_DEFAULT` (350, 700) | Betaflight's widths | BLHeli_S and Bluejay (they need it); what most ESC firmware sees under Betaflight |
+| `OMNI_DSHOT_*_SPEC` (375, 750) | the DShot description's, ArduPilot's default | BLHeli_32, AM32, KISS under ArduPilot; not BLHeli_S or Bluejay at DShot600 |
+| `OMNI_DSHOT_*_ARDUPILOT_S` (364, 727) | ArduPilot's for BLHeli_S ESCs | BLHeli_S |
+
+Why BLHeli_S and Bluejay need the shorter zero: disarmed, they time each pulse in counts of their
+24.5 MHz clock and read a 1 from 16 counts at DShot600 (653 ns).  A 625 ns zero is 15.3 counts,
+which the count makes 15 or 16 depending on phase, so many zeros read as ones and most frames fail
+their checksum: the ESC never arms.  A 583 ns zero (14.3 counts) decodes every time.  At DShot300
+the margin doubles and both work.  Verified on Bluejay 0.21.1-RC1 (EFM8BB51): 375/750 never armed
+at DShot600, plain or bidirectional; 350/700 arms and reports eRPM.  The other rows are what
+Betaflight and ArduPilot choose, not tested here.
+
 ## The hardware contract
 
 `src/omni_hal.h` documents it in full.  The project names a header with `OMNI_HAL_HEADER`, which
@@ -186,7 +210,7 @@ the HAL; 2.8 KB of RAM per port with the default rings.
 
 ## Limitations
 
-- Not yet run on hardware.
+- Only DShot has run on hardware (H7).
 - DShot output by DMA is H7 only; F0, F3 and F4 report `OMNI_E_UNSUPPORTED`.  TIM4_CH4 has no
   capture/compare DMA request, so it cannot carry DShot.
 - The ESC side of bidirectional DShot (sending eRPM replies) is not wired to the HAL.

@@ -46,6 +46,8 @@ typedef struct {
     uint8_t ibus_variant;      /* OMNI_IBUS_14CH (default) or OMNI_IBUS_18CH: not detectable */
     uint32_t allowed;          /* detection's candidates, OMNI_PROTO_BIT mask (the role's default) */
     uint16_t rate;             /* DShot output: 150, 300 or 600 */
+    uint16_t dshot_zero;       /* DShot output pulse widths, per mille of the bit (OMNI_DSHOT_ZERO_* and */
+    uint16_t dshot_one;        /* _ONE_*, src/dshot.h); both 0: the defaults */
     uint32_t period_us;        /* PWM and OneShot125 output period */
     uint8_t srxl2_policy;      /* OMNI_SRXL2_PASSIVE, or OMNI_SRXL2_DEVICE to join as srxl2_id */
     uint8_t srxl2_id;          /* device ID: high nibble the type, low nibble the unit */

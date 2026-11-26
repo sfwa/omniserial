@@ -4,7 +4,8 @@
  * Command frame, 16 bits MSB first: 11-bit value, telemetry-request bit, 4-bit checksum (XOR of the
  * three nibbles above it; inverted for bidirectional DShot).  Value 0 is stop, 1-47 are commands,
  * 48-2047 throttle.  The telemetry bit asks for UART telemetry; it does not switch on bidirectional
- * signalling.  Each bit is a pulse of 37.5 % (0) or 75 % (1) of the bit time; ordinary DShot idles
+ * signalling.  Each bit is a pulse of nominally 37.5 % (0) or 75 % (1) of the bit time; what is
+ * sent is configurable (OMNI_DSHOT_ZERO_* below), 35 % and 70 % by default.  Ordinary DShot idles
  * low with high pulses, bidirectional DShot idles high with low pulses.
  *
  * Bidirectional reply, about 30 us after the command: 21 bits at 5/4 of the command bit rate, the
@@ -28,6 +29,27 @@ enum { OMNI_DSHOT150 = 150, OMNI_DSHOT300 = 300, OMNI_DSHOT600 = 600 };
 #define OMNI_DSHOT_CMD_EDT_DISABLE 14U
 #define OMNI_DSHOT_MIN_THROTTLE 48U
 
+/* Pulse widths sent, per mille of the bit (omni_port_config_t.dshot_zero and dshot_one).  ESC
+ * firmware decodes them against fixed thresholds of its own, so the widths that work depend on it:
+ *
+ *   DEFAULT       350, 700   Betaflight's (7/20, 14/20 of the bit).  BLHeli_S and Bluejay need a zero
+ *                            this short at DShot600: disarmed, they time the pulse with their 24.5 MHz
+ *                            clock and read a 1 from 16 counts (653 ns), so a 625 ns zero (15.3
+ *                            counts) reads as 15 or 16 by phase and most frames fail their checksum.
+ *                            Verified with Bluejay 0.21.1-RC1 (EFM8BB51), plain and bidirectional.
+ *   SPEC          375, 750   The DShot description's 625 / 1250 ns at DShot600, and ArduPilot's
+ *                            default for BLHeli_32, AM32 and KISS ESCs.  Bluejay 0.21.1-RC1 does not
+ *                            arm on it at DShot600 (it does at DShot300, where the margin doubles).
+ *   ARDUPILOT_S   364, 727   ArduPilot's widths for BLHeli_S ESCs (4/11, 8/11).
+ *
+ * A configuration may give others: the zero from 10 % to below the one, the one up to 90 %. */
+#define OMNI_DSHOT_ZERO_DEFAULT 350U
+#define OMNI_DSHOT_ONE_DEFAULT 700U
+#define OMNI_DSHOT_ZERO_SPEC 375U
+#define OMNI_DSHOT_ONE_SPEC 750U
+#define OMNI_DSHOT_ZERO_ARDUPILOT_S 364U
+#define OMNI_DSHOT_ONE_ARDUPILOT_S 727U
+
 /* ---- Command frames ------------------------------------------------------------------------ */
 
 uint16_t omni_dshot_frame(uint16_t value, bool telemetry, bool bidir);
@@ -48,7 +70,9 @@ typedef struct {
     uint16_t bit, zero, one;
 } omni_dshot_timing_t;
 
-int omni_dshot_timing(uint16_t rate, uint32_t timer_hz, omni_dshot_timing_t* out);
+/* zero and one in per mille of the bit (OMNI_DSHOT_ZERO_* / _ONE_*); OMNI_E_ARGUMENT outside
+ * 100 <= zero < one <= 900. */
+int omni_dshot_timing(uint16_t rate, uint32_t timer_hz, uint16_t zero, uint16_t one, omni_dshot_timing_t* out);
 /* Compare values for a PWM channel loaded by DMA at each update: 16 pulses then 0 (no pulse) so
  * the line stays idle after the frame.  Polarity (bidirectional inversion) is the timer's. */
 void omni_dshot_waveform(const omni_dshot_timing_t* t, uint16_t frame, uint16_t out[17]);

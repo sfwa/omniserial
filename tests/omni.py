@@ -80,7 +80,6 @@ def lib():
         L.t_send_channels.argtypes = [ctypes.c_int, u16p, ctypes.c_uint8, ctypes.c_uint8]
         L.t_send.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint16]
         L.t_srxl2_telemetry.argtypes = [ctypes.c_int, ctypes.c_char_p]
-        L.t_esc_requested.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_uint32]
         L.t_ibus_sensor.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32]
         L.host_uart.argtypes = [ctypes.c_int, u32p]
         L.host_timer.argtypes = [ctypes.c_int, u32p]
@@ -281,7 +280,7 @@ class Port:
     def __init__(self, index=0, usart=6, timer=3, channel=2, dma=0, rx_pin=None, tx_pin=None, timer_pin=None,
                  flags=0, role=ROLE_RC_INPUT, protocol=PROTO_NONE, allowed=None, variant=0, ibus_variant=0,
                  rate=0, period_us=0, srxl2_policy=SRXL2_PASSIVE, srxl2_id=0, srxl2_uid=0, link_timeout_ms=0,
-                 redetect=0, now=0):
+                 redetect=0, dshot_zero=0, dshot_one=0, now=0):
         self.L = lib()
         self.i = index
         self.usart, self.timer = usart, timer
@@ -290,7 +289,8 @@ class Port:
         timer_pin = pin('C', 7, 2) if timer_pin is None else timer_pin
         hw = arr(ctypes.c_uint32, [usart, timer, channel, dma, rx_pin, tx_pin, timer_pin, flags])
         cfg = arr(ctypes.c_uint32, [role, protocol, 0xFFFFFFFF if allowed is None else allowed, variant, ibus_variant,
-                                    rate, period_us, srxl2_policy, srxl2_id, srxl2_uid, link_timeout_ms, redetect])
+                                    rate, period_us, srxl2_policy, srxl2_id, srxl2_uid, link_timeout_ms, redetect,
+                                    dshot_zero, dshot_one])
         self.result = self.L.t_init(index, hw, cfg, now)
         self.now = now
 

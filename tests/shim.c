@@ -12,7 +12,7 @@ static omni_port_hw_t hws[PORTS];
 
 size_t t_sizeof_port(void) { return sizeof(omni_port_t); }
 
-int t_init(int i, const uint32_t hw[8], const uint32_t cfg[12], uint32_t now)
+int t_init(int i, const uint32_t hw[8], const uint32_t cfg[14], uint32_t now)
 {
     omni_port_hw_t* h = &hws[i];
     memset(h, 0, sizeof *h);
@@ -36,6 +36,10 @@ int t_init(int i, const uint32_t hw[8], const uint32_t cfg[12], uint32_t now)
     c.srxl2_uid = cfg[9];
     if (cfg[10]) c.link_timeout_ms = (uint16_t)cfg[10];
     c.redetect = (uint8_t)cfg[11];
+    if (cfg[12] || cfg[13]) {
+        c.dshot_zero = (uint16_t)cfg[12];
+        c.dshot_one = (uint16_t)cfg[13];
+    }
     return omni_port_init(&ports[i], h, &c, now);
 }
 

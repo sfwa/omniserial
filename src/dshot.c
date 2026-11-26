@@ -12,7 +12,7 @@ uint16_t omni_dshot_frame(uint16_t value, bool telemetry, bool bidir)
 {
     const uint16_t v12 = (uint16_t)((value & 0x7FFU) << 1 | (telemetry ? 1U : 0U));
     uint16_t c = checksum(v12);
-    if (bidir) c = (uint16_t)(~c & 0x0FU);
+    if (bidir) c = (uint16_t)(~(unsigned)c & 0x0FU);
     return (uint16_t)(v12 << 4 | c);
 }
 
@@ -21,7 +21,7 @@ int omni_dshot_unpack(uint16_t frame, bool bidir, omni_dshot_cmd_t* out)
     if (!out) return OMNI_E_ARGUMENT;
     const uint16_t v12 = frame >> 4;
     uint16_t c = checksum(v12);
-    if (bidir) c = (uint16_t)(~c & 0x0FU);
+    if (bidir) c = (uint16_t)(~(unsigned)c & 0x0FU);
     out->value = v12 >> 1;
     out->telemetry = v12 & 1U;
     out->kind = out->value == 0U ? OMNI_DSHOT_STOP : out->value < OMNI_DSHOT_MIN_THROTTLE ? OMNI_DSHOT_COMMAND
@@ -29,14 +29,15 @@ int omni_dshot_unpack(uint16_t frame, bool bidir, omni_dshot_cmd_t* out)
     return c == (frame & 0x0FU) ? OMNI_OK : OMNI_E_RANGE;
 }
 
-int omni_dshot_timing(uint16_t rate, uint32_t timer_hz, omni_dshot_timing_t* out)
+int omni_dshot_timing(uint16_t rate, uint32_t timer_hz, uint16_t zero, uint16_t one, omni_dshot_timing_t* out)
 {
     if (!out || (rate != OMNI_DSHOT150 && rate != OMNI_DSHOT300 && rate != OMNI_DSHOT600)) return OMNI_E_ARGUMENT;
+    if (zero < 100U || zero >= one || one > 900U) return OMNI_E_ARGUMENT;
     const uint32_t bit = (timer_hz + rate * 500U) / (rate * 1000U);
     if (bit < 8U || bit > 0xFFFFU) return OMNI_E_RANGE;
     out->bit = (uint16_t)bit;
-    out->zero = (uint16_t)((bit * 3U + 4U) / 8U);
-    out->one = (uint16_t)((bit * 3U + 2U) / 4U);
+    out->zero = (uint16_t)((bit * zero + 500U) / 1000U);
+    out->one = (uint16_t)((bit * one + 500U) / 1000U);
     return OMNI_OK;
 }
 
@@ -86,7 +87,7 @@ static bool finish(omni_dshot_rx_t* r, const omni_clock_t* c, omni_dshot_rx_fram
             OMNI_COUNT(r->diag.framing_errors);
             return false;
         }
-        frame = (uint16_t)(frame << 1 | (one ? 1U : 0U));
+        frame = (uint16_t)((unsigned)frame << 1 | (one ? 1U : 0U));
     }
     if (!rate) {
         OMNI_COUNT(r->diag.framing_errors);
@@ -169,7 +170,7 @@ static int gcr_decode(uint8_t code)
 
 uint32_t omni_dshot_reply_levels(uint16_t value12)
 {
-    const uint16_t payload = (uint16_t)((value12 & 0x0FFFU) << 4 | (~checksum(value12 & 0x0FFFU) & 0x0FU));
+    const uint16_t payload = (uint16_t)((value12 & 0x0FFFU) << 4 | (~(unsigned)checksum(value12 & 0x0FFFU) & 0x0FU));
     uint32_t gcr = 0;
     for (int i = 3; i >= 0; i--) gcr = gcr << 5 | gcr_encode[(payload >> (4 * i)) & 0x0FU];
     uint32_t levels = 0, level = 0;          /* bit 20: the start bit, low */

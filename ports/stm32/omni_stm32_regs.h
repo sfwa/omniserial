@@ -104,6 +104,7 @@
 #define TIM_CCMR1_CC1S_0 (1U << 0)         /* 01: input, TI1 */
 #define TIM_CCMR1_OC1PE (1U << 3)
 #define TIM_CCMR1_OC1M_PWM1 (6U << 4)      /* 110 */
+#define TIM_CCMR1_OC1M_FORCE_INACTIVE (4U << 4)   /* 100 */
 #define TIM_CCMR1_IC1F_POS 4U
 #define TIM_CCER_CC1E (1U << 0)            /* channel n: << 4 * (n - 1) */
 #define TIM_CCER_CC1P (1U << 1)
