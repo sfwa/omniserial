@@ -50,7 +50,9 @@
 #define BOARD_MOTOR2_HW(port) {.timer = 3, .channel = 4, .dma = OMNI_STM32_DMA(1, 1), .timer_pin = OMNI_PIN('B', 1, 2), .user = (port)}
 #define BOARD_MOTOR3_HW(port) {.timer = 2, .channel = 1, .dma = OMNI_STM32_DMA(1, 2), .timer_pin = OMNI_PIN('A', 0, 1), .user = (port)}
 #define BOARD_MOTOR4_HW(port) {.timer = 2, .channel = 2, .dma = OMNI_STM32_DMA(1, 3), .timer_pin = OMNI_PIN('A', 1, 1), .user = (port)}
-#define BOARD_MOTOR5_HW(port) {.timer = 5, .channel = 3, .dma = OMNI_STM32_DMA(1, 4), .timer_pin = OMNI_PIN('A', 2, 2), .user = (port)}
+/* M5's pin is also USART2_TX (AF7): its ESC bootloader link runs on the USART, by DMA.  M3's is
+ * UART4_TX, but UART4 is TELEM1 here; the others reach no USART TX and are bit-banged. */
+#define BOARD_MOTOR5_HW(port) {.usart = 2, .timer = 5, .channel = 3, .dma = OMNI_STM32_DMA(1, 4), .tx_pin = OMNI_PIN('A', 2, 7), .timer_pin = OMNI_PIN('A', 2, 2), .user = (port)}
 #define BOARD_MOTOR6_HW(port) {.timer = 5, .channel = 4, .dma = OMNI_STM32_DMA(1, 5), .timer_pin = OMNI_PIN('A', 3, 2), .user = (port)}
 #define BOARD_MOTOR7_HW(port) {.timer = 4, .channel = 1, .dma = OMNI_STM32_DMA(1, 6), .timer_pin = OMNI_PIN('D', 12, 2), .user = (port)}
 #define BOARD_MOTOR8_HW(port) {.timer = 4, .channel = 2, .dma = OMNI_STM32_DMA(1, 7), .timer_pin = OMNI_PIN('D', 13, 2), .user = (port)}

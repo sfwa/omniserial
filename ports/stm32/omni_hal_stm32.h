@@ -18,12 +18,16 @@
  *     OMNI_STM32_USART_HZ(bus)    the USART kernel clock on APB1 (bus 1) or APB2 (bus 2)
  *     OMNI_STM32_TIMER_HZ(bus)    the timer kernel clock on APB1 or APB2 (twice the APB clock
  *                                 when its prescaler is not 1)
- *     OMNI_STM32_CPU_HZ           the CPU clock, which times the one-wire link's bits (F3, F4, H7;
- *                                 without it, and on F0, the one-wire operations are unsupported)
+ *     OMNI_STM32_CPU_HZ           the CPU clock, which times the one-wire and serial links (F3, F4,
+ *                                 H7; without it, and on F0, their operations are unsupported)
  *
  * and, for each interrupt vector it uses, calls the matching handler below; it enables those
  * vectors in the NVIC itself, at the priorities it chooses (the HAL never touches the NVIC).  Each
  * omni_port_hw_t's user field points to its omni_port_t.
+ *
+ * The ESC bootloader link (OMNI_ESC_BOOT) and the serial link (OMNI_AP_BOOT) also need
+ * OMNI_STM32_CPU_HZ, the core clock their waits are timed by; the project may define
+ * OMNI_STM32_ONEWIRE_WAIT() (a yield, say), run while an exchange on a USART waits.
  *
  * Interrupt work: a received byte, a captured edge, a sent byte, each is one interrupt.  At 420000
  * baud that is 42000 a second per port; edge capture (RC input) is an interrupt per edge.  DShot

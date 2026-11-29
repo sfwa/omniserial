@@ -781,11 +781,21 @@ void omni_stm32_timer_irq(uint8_t timer)
     }
 }
 
-/* ---- One-wire serial (ESC bootloaders): bit-banged on the timer pin ---------------------------- */
+/* ---- One-wire serial (ESC bootloaders) and the serial link (other bootloaders) -------------- *
+ *
+ * On the port's USART when it has one and a TX pin: single-wire half duplex (HDSEL), the pin
+ * driven push-pull while sending and open drain with the pull-up while listening, by DMA on H7
+ * when the port has a DMA route, else polled; interrupts stay on, and OMNI_STM32_ONEWIRE_WAIT()
+ * runs while it waits.  Without a USART: bit-banged on the timer pin, interrupts masked for each
+ * exchange.  The serial link is the port's USART in full duplex on its TX and RX pins, polled,
+ * receiving by DMA on H7 when the port has a DMA route.  All time the exchange with the DWT cycle
+ * counter (OMNI_STM32_CPU_HZ; not F0). */
 
-#if OMNI_ESC_BOOT
+#if OMNI_ESC_BOOT || OMNI_AP_BOOT
 
 #if OMNI_FAMILY == OMNI_FAMILY_F0 || !defined(OMNI_STM32_CPU_HZ)
+
+#if OMNI_ESC_BOOT
 
 /* Cortex-M0 has no cycle counter to time the bits with; elsewhere the project must say the CPU
  * clock (OMNI_STM32_CPU_HZ). */
@@ -819,6 +829,32 @@ int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_
     (void)out;
     return OMNI_E_UNSUPPORTED;
 }
+#endif
+
+#if OMNI_AP_BOOT
+int omni_hal_link_attach(const omni_port_hw_t* hw)
+{
+    (void)hw;
+    return OMNI_E_UNSUPPORTED;
+}
+
+void omni_hal_link_release(const omni_port_hw_t* hw) { (void)hw; }
+
+int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+{
+    (void)hw;
+    (void)baud;
+    (void)tx;
+    (void)ntx;
+    (void)rx;
+    (void)max_rx;
+    (void)first_us;
+    (void)gap_us;
+    *received = 0;
+    return OMNI_E_UNSUPPORTED;
+}
+#endif
 
 #else
 
@@ -827,7 +863,21 @@ int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_
 #define DWT_CYCCNT REG32(0xE0001004U)
 #define DWT_LAR REG32(0xE0001FB0U)
 
-static uint16_t onewire_pin(const omni_port_hw_t* hw) { return hw->timer_pin != OMNI_NO_PIN ? hw->timer_pin : hw->tx_pin; }
+#ifndef OMNI_STM32_ONEWIRE_WAIT
+#define OMNI_STM32_ONEWIRE_WAIT() \
+    do {                          \
+    } while (0)
+#endif
+
+#if OMNI_ESC_BOOT
+static bool onewire_usart(const omni_port_hw_t* hw) { return hw->usart != 0U && hw->tx_pin != OMNI_NO_PIN; }
+
+static uint16_t onewire_pin(const omni_port_hw_t* hw)
+{
+    if (onewire_usart(hw)) return hw->tx_pin;
+    return hw->timer_pin != OMNI_NO_PIN ? hw->timer_pin : hw->tx_pin;
+}
+#endif
 
 static void cycles_on(void)
 {
@@ -838,6 +888,7 @@ static void cycles_on(void)
     DWT_CTRL |= 1U;                    /* CYCCNTENA */
 }
 
+#if OMNI_ESC_BOOT
 static uint32_t irq_off(void)
 {
     uint32_t primask;
@@ -876,11 +927,9 @@ static void pin_output(uint16_t pin, bool level)
     field(g, GPIO_MODER, n, 2, 1U);
 }
 
-static uint32_t cycles(void) { return DWT_CYCCNT; }
-
 static void wait_until(uint32_t t)
 {
-    while ((int32_t)(cycles() - t) < 0) {
+    while ((int32_t)(DWT_CYCCNT - t) < 0) {
     }
 }
 
@@ -888,22 +937,215 @@ int omni_hal_onewire_attach(const omni_port_hw_t* hw)
 {
     const uint16_t pin = onewire_pin(hw);
     if (pin == OMNI_NO_PIN) return OMNI_E_UNSUPPORTED;
+    if (onewire_usart(hw)) {
+        unit_t u;
+        if (hw->usart >= MAX_USART || !usart_unit(hw->usart, &u)) return OMNI_E_UNSUPPORTED;
+        if (uarts[hw->usart].port != 0) return OMNI_E_CONFLICT;       /* its port is running */
+    }
     cycles_on();
     pin_input(pin, PULL_UP);
     return OMNI_OK;
 }
 
-void omni_hal_onewire_release(const omni_port_hw_t* hw) { pin_release(onewire_pin(hw)); }
+void omni_hal_onewire_release(const omni_port_hw_t* hw)
+{
+    unit_t u;
+    if (onewire_usart(hw) && hw->usart < MAX_USART && usart_unit(hw->usart, &u) && uarts[hw->usart].port == 0) {
+        R(u.base, CR1) = 0;
+        R(u.base, CR3) = 0;
+    }
+    pin_release(onewire_pin(hw));
+}
+#endif /* OMNI_ESC_BOOT */
+
+static uint32_t cycles(void) { return DWT_CYCCNT; }
+
+#if OMNI_ESC_BOOT
+/* Cycles for a time in microseconds, kept within what a signed comparison can wait. */
+static uint32_t us_cycles(uint32_t us)
+{
+    const uint64_t c = (uint64_t)us * (OMNI_STM32_CPU_HZ / 1000000U);
+    return c > 0x7FFFFFFFU ? 0x7FFFFFFFU : (uint32_t)c;
+}
+
+static bool passed(uint32_t deadline) { return (int32_t)(cycles() - deadline) >= 0; }
+#endif
+
+static void usart_clear_errors(uint32_t b)
+{
+#if STM32_USART_V1
+    (void)R(b, ISR);                           /* SR then DR clears them */
+#else
+    R(b, USART_ICR) = USART_ICR_PECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_ORECF;
+#endif
+    (void)R(b, RDR);
+}
+
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+/* The exchange's bytes, where DMA1/DMA2 reach (a read reply of 256 bytes is 259). */
+#define ONEWIRE_BUF 288U
+static uint8_t onewire_buf[ONEWIRE_BUF] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
+
+static void onewire_cache(bool invalidate)
+{
+    if (!(SCB_CCR & SCB_CCR_DC)) return;
+    for (uintptr_t a = (uintptr_t)onewire_buf; a < (uintptr_t)(onewire_buf + ONEWIRE_BUF); a += 32U) {
+        if (invalidate) SCB_DCIMVAC = (uint32_t)a;
+        else SCB_DCCMVAC = (uint32_t)a;
+    }
+    __asm__ volatile("dsb" ::: "memory");
+}
+
+static void onewire_dma_stop(uint8_t route)
+{
+    const uint32_t d = dma_base(route), s = dma_stream(route);
+    R(d, DMA_SCR(s)) = 0;
+    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
+    }
+    dma_clear(route);
+}
+
+/* n bytes between onewire_buf and the USART's data register, by the request given. */
+static void onewire_dma_start(uint8_t route, uint32_t request, uint32_t data_reg, uint16_t n, bool to_usart)
+{
+    const uint32_t d = dma_base(route), s = dma_stream(route);
+    onewire_dma_stop(route);
+    REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = request;
+    R(d, DMA_SPAR(s)) = data_reg;
+    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)onewire_buf;
+    R(d, DMA_SNDTR(s)) = n;
+    R(d, DMA_SCR(s)) = (to_usart ? DMA_SCR_DIR_M2P : 0U) | DMA_SCR_MINC | DMA_SCR_PL_VERY_HIGH | DMA_SCR_EN;
+}
+#endif
+
+#if OMNI_ESC_BOOT
+static int usart_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                          uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+{
+    unit_t u;
+    if (hw->usart >= MAX_USART || !usart_unit(hw->usart, &u)) return OMNI_E_UNSUPPORTED;
+    if (uarts[hw->usart].port != 0) return OMNI_E_CONFLICT;
+    const uint32_t div = (OMNI_STM32_USART_HZ(u.bus) + baud / 2U) / baud;
+    if (div < 16U || div > 0xFFFFU) return OMNI_E_UNSUPPORTED;
+    const uint32_t b = u.base;
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+    const uint8_t route = (hw->dma != 0U && hw->dma < MAX_ROUTE && DMAMUX_USART_RX(hw->usart) != 0U) ? hw->dma : 0U;
+    if (route != 0U && (R(dma_base(route), DMA_SCR(dma_stream(route))) & DMA_SCR_EN)) return OMNI_E_BUSY;
+    if (route != 0U) {
+        RCC_AHB1ENR |= RCC_AHB1ENR_DMA1EN | RCC_AHB1ENR_DMA2EN;
+        (void)RCC_AHB1ENR;
+    }
+    const bool dma_tx = route != 0U && ntx <= ONEWIRE_BUF, dma_rx = route != 0U && max_rx <= ONEWIRE_BUF;
+#endif
+    cycles_on();
+    /* A byte is ten bits; the time allowed to send is twice that a byte, and a millisecond. */
+    const uint32_t byte_cycles = OMNI_STM32_CPU_HZ / baud * 10U;
+    int result = OMNI_OK;
+
+    *u.enr |= u.bit;
+    (void)*u.enr;
+    R(b, CR1) = 0;
+    R(b, BRR) = div;
+    R(b, CR2) = 0;
+    R(b, CR3) = USART_CR3_HDSEL;
+    R(b, CR1) = UE | USART_CR1_TE;            /* idle high, before the pin is the USART's */
+
+    if (ntx != 0U) {
+        pin_af(hw->tx_pin, false, PULL_UP);   /* driven while sending */
+#if STM32_USART_V1
+        R(b, ISR) = ~USART_ISR_TC;
+#else
+        R(b, USART_ICR) = USART_ICR_TCCF;
+#endif
+        const uint64_t allow = 2ULL * byte_cycles * ntx + us_cycles(1000U);
+        const uint32_t deadline = cycles() + (allow > 0x7FFFFFFFU ? 0x7FFFFFFFU : (uint32_t)allow);
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+        if (dma_tx) {
+            for (uint16_t i = 0; i < ntx; i++) onewire_buf[i] = tx[i];
+            onewire_cache(false);
+            onewire_dma_start(route, DMAMUX_USART_TX(hw->usart), b + TDR, ntx, true);
+            R(b, CR3) = USART_CR3_HDSEL | USART_CR3_DMAT;
+        } else
+#endif
+        {
+            for (uint16_t i = 0; i < ntx && result == OMNI_OK; i++) {
+                while (!(R(b, ISR) & USART_ISR_TXE) && result == OMNI_OK) {
+                    if (passed(deadline)) result = OMNI_E_HAL;
+                    OMNI_STM32_ONEWIRE_WAIT();
+                }
+                R(b, TDR) = tx[i];
+            }
+        }
+        /* The last stop bit has left when TC sets (with DMA, once the stream has written it all). */
+        for (;;) {
+            bool done = (R(b, ISR) & USART_ISR_TC) != 0U;
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+            if (dma_tx) done = done && R(dma_base(route), DMA_SNDTR(dma_stream(route))) == 0U;
+#endif
+            if (done || result != OMNI_OK) break;
+            if (passed(deadline)) result = OMNI_E_HAL;
+            OMNI_STM32_ONEWIRE_WAIT();
+        }
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+        if (dma_tx) onewire_dma_stop(route);
+#endif
+        R(b, CR3) = USART_CR3_HDSEL;
+    }
+    pin_af(hw->tx_pin, true, PULL_UP);        /* released: open drain, the pull-up holds it high */
+
+    uint16_t got = 0;
+    if (result == OMNI_OK && max_rx != 0U) {
+        usart_clear_errors(b);
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+        if (dma_rx) {
+            onewire_dma_start(route, DMAMUX_USART_RX(hw->usart), b + RDR, max_rx, false);
+            /* A byte with a framing error is not passed on, and stops the requests. */
+            R(b, CR3) = USART_CR3_HDSEL | USART_CR3_DMAR | USART_CR3_DDRE;
+        }
+#endif
+        R(b, CR1) = UE | USART_CR1_TE | USART_CR1_RE;
+        uint32_t deadline = cycles() + us_cycles(first_us);
+        for (;;) {
+            const uint32_t sr = R(b, ISR);
+            /* A stop bit read low ends reception there, as does a byte lost to a late read. */
+            if (sr & (USART_ISR_FE | USART_ISR_ORE)) {
+                result = OMNI_E_RANGE;
+                break;
+            }
+            uint16_t now = got;
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+            if (dma_rx) now = (uint16_t)(max_rx - R(dma_base(route), DMA_SNDTR(dma_stream(route))));
+            else
+#endif
+                if (sr & USART_ISR_RXNE) rx[now++] = (uint8_t)R(b, RDR);
+            if (now != got) {
+                got = now;
+                deadline = cycles() + us_cycles(gap_us);
+            }
+            if (got >= max_rx || passed(deadline)) break;
+            OMNI_STM32_ONEWIRE_WAIT();
+        }
+        R(b, CR1) = UE | USART_CR1_TE;        /* receiver off */
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+        if (dma_rx) {
+            onewire_dma_stop(route);
+            onewire_cache(true);
+            for (uint16_t i = 0; i < got; i++) rx[i] = onewire_buf[i];
+        }
+#endif
+        R(b, CR3) = USART_CR3_HDSEL;
+        usart_clear_errors(b);
+    }
+    *received = got;
+    return result;
+}
 
 /* Bit times from the cycle counter, each edge placed against the start of its byte so the error
  * does not accumulate; interrupts masked from the first bit sent to the end of the reply. */
-int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
-                              uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+static int bitbang_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                            uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
 {
-    *received = 0;
     const uint16_t pin = onewire_pin(hw);
-    if (pin == OMNI_NO_PIN || baud == 0U) return OMNI_E_ARGUMENT;
-    cycles_on();
     const uint32_t hz = OMNI_STM32_CPU_HZ;
     const uint32_t bit = hz / baud;
     const uint32_t per_us = hz / 1000000U;
@@ -959,6 +1201,17 @@ int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uin
     return result;
 }
 
+int omni_hal_onewire_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                              uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+{
+    *received = 0;
+    if (onewire_pin(hw) == OMNI_NO_PIN || baud == 0U || (ntx != 0U && !tx) || (max_rx != 0U && !rx))
+        return OMNI_E_ARGUMENT;
+    cycles_on();
+    if (onewire_usart(hw)) return usart_exchange(hw, baud, tx, ntx, rx, max_rx, first_us, gap_us, received);
+    return bitbang_exchange(hw, baud, tx, ntx, rx, max_rx, first_us, gap_us, received);
+}
+
 /* Drive the line to from for 200 us, release it with pull, and time its first read of !from. */
 static int32_t settle(uint16_t pin, bool from, uint32_t pull, uint32_t limit_us)
 {
@@ -988,7 +1241,188 @@ int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_
     irq_restore(primask);
     return OMNI_OK;
 }
+#endif /* OMNI_ESC_BOOT */
+
+#if OMNI_AP_BOOT
+/* A wait of any length (a chip erase takes tens of seconds, longer than the 32-bit cycle counter
+ * spans on a fast core): the cycles left, counted down as they pass. */
+typedef struct {
+    uint32_t last;
+    uint64_t left;
+} wait_t;
+
+static void wait_start(wait_t* w, uint32_t us)
+{
+    w->last = cycles();
+    w->left = (uint64_t)us * (OMNI_STM32_CPU_HZ / 1000000U);
+}
+
+static bool wait_over(wait_t* w)
+{
+    const uint32_t now = cycles();
+    const uint32_t d = now - w->last;
+    w->last = now;
+    w->left = w->left > d ? w->left - d : 0U;
+    return w->left == 0U;
+}
+
+static bool link_usable(const omni_port_hw_t* hw, unit_t* u)
+{
+    return hw->usart != 0U && hw->usart < MAX_USART && hw->tx_pin != OMNI_NO_PIN && hw->rx_pin != OMNI_NO_PIN &&
+           usart_unit(hw->usart, u);
+}
+
+int omni_hal_link_attach(const omni_port_hw_t* hw)
+{
+    unit_t u;
+    if (!link_usable(hw, &u)) return OMNI_E_UNSUPPORTED;
+    if (uarts[hw->usart].port != 0) return OMNI_E_CONFLICT;       /* its port is running */
+    cycles_on();
+    *u.enr |= u.bit;
+    (void)*u.enr;
+    R(u.base, CR1) = 0;
+    R(u.base, CR3) = 0;
+    R(u.base, CR1) = UE | USART_CR1_TE;       /* idle high before the pin is the USART's */
+    pin_af(hw->tx_pin, false, PULL_UP);
+    pin_af(hw->rx_pin, false, PULL_UP);
+    return OMNI_OK;
+}
+
+void omni_hal_link_release(const omni_port_hw_t* hw)
+{
+    unit_t u;
+    if (link_usable(hw, &u) && uarts[hw->usart].port == 0) {
+        R(u.base, CR1) = 0;
+        R(u.base, CR3) = 0;
+    }
+    pin_release(hw->tx_pin);
+    pin_release(hw->rx_pin);
+}
+
+/* A received byte into rx when there is one and room: OMNI_E_RANGE on a framing error or overrun. */
+static int link_take(uint32_t b, uint8_t* rx, uint16_t max_rx, uint16_t* got)
+{
+    const uint32_t sr = R(b, ISR);
+    if (sr & (USART_ISR_FE | USART_ISR_ORE)) return OMNI_E_RANGE;
+    if (sr & USART_ISR_RXNE) {
+        const uint8_t byte = (uint8_t)R(b, RDR);
+        if (*got < max_rx) rx[(*got)++] = byte;
+    }
+    return OMNI_OK;
+}
+
+/* What has arrived so far: by DMA (route not 0), the count the stream has written; else polled. */
+static int link_rx(uint32_t b, uint8_t route, uint8_t* rx, uint16_t max_rx, uint16_t* got)
+{
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+    if (route != 0U) {
+        if (R(b, ISR) & (USART_ISR_FE | USART_ISR_ORE)) return OMNI_E_RANGE;
+        *got = (uint16_t)(max_rx - R(dma_base(route), DMA_SNDTR(dma_stream(route))));
+        return OMNI_OK;
+    }
+#else
+    (void)route;
+#endif
+    return link_take(b, rx, max_rx, got);
+}
+
+int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
+                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+{
+    *received = 0;
+    unit_t u;
+    if (baud == 0U || (ntx != 0U && !tx) || (max_rx != 0U && !rx)) return OMNI_E_ARGUMENT;
+    if (!link_usable(hw, &u)) return OMNI_E_UNSUPPORTED;
+    if (uarts[hw->usart].port != 0) return OMNI_E_CONFLICT;
+    const uint32_t div = (OMNI_STM32_USART_HZ(u.bus) + baud / 2U) / baud;
+    if (div < 16U || div > 0xFFFFU) return OMNI_E_UNSUPPORTED;
+    const uint32_t b = u.base;
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+    const uint8_t route = (hw->dma != 0U && hw->dma < MAX_ROUTE && max_rx != 0U && max_rx <= ONEWIRE_BUF &&
+                           DMAMUX_USART_RX(hw->usart) != 0U)
+                              ? hw->dma
+                              : 0U;
+    if (route != 0U && (R(dma_base(route), DMA_SCR(dma_stream(route))) & DMA_SCR_EN)) return OMNI_E_BUSY;
+    if (route != 0U) {
+        RCC_AHB1ENR |= RCC_AHB1ENR_DMA1EN | RCC_AHB1ENR_DMA2EN;
+        (void)RCC_AHB1ENR;
+    }
+#else
+    const uint8_t route = 0U;
+#endif
+    cycles_on();
+    *u.enr |= u.bit;
+    (void)*u.enr;
+    if (R(b, BRR) != div || !(R(b, CR1) & USART_CR1_RE)) {
+        R(b, CR1) = 0;
+        R(b, BRR) = div;
+        R(b, CR2) = 0;
+        R(b, CR3) = 0;
+        R(b, CR1) = UE | USART_CR1_TE | USART_CR1_RE;
+        pin_af(hw->tx_pin, false, PULL_UP);
+        pin_af(hw->rx_pin, false, PULL_UP);
+    }
+    usart_clear_errors(b);                    /* what came before is not part of the answer */
+    (void)R(b, RDR);
+
+    uint16_t got = 0;
+    int result = OMNI_OK;
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+    if (route != 0U) {
+        onewire_dma_start(route, DMAMUX_USART_RX(hw->usart), b + RDR, max_rx, false);
+        R(b, CR3) = USART_CR3_DMAR | USART_CR3_DDRE;
+    }
+#endif
+
+    /* Sending: two byte times a byte and a millisecond allowed, what arrives meanwhile kept. */
+    wait_t w;
+    wait_start(&w, (uint32_t)((20000000ULL * ntx) / baud) + 1000U);
+#if STM32_USART_V1
+    R(b, ISR) = ~USART_ISR_TC;
+#else
+    R(b, USART_ICR) = USART_ICR_TCCF;
+#endif
+    for (uint16_t i = 0; i < ntx && result == OMNI_OK; i++) {
+        while (!(R(b, ISR) & USART_ISR_TXE) && result == OMNI_OK) {
+            result = link_rx(b, route, rx, max_rx, &got);
+            if (result == OMNI_OK && wait_over(&w)) result = OMNI_E_HAL;
+            OMNI_STM32_ONEWIRE_WAIT();
+        }
+        if (result == OMNI_OK) R(b, TDR) = tx[i];
+    }
+    while (ntx != 0U && result == OMNI_OK && !(R(b, ISR) & USART_ISR_TC)) {
+        result = link_rx(b, route, rx, max_rx, &got);
+        if (result == OMNI_OK && wait_over(&w)) result = OMNI_E_HAL;
+        OMNI_STM32_ONEWIRE_WAIT();
+    }
+
+    /* Listening: first_us for the first byte, gap_us after each. */
+    uint16_t seen = got;
+    wait_start(&w, got != 0U ? gap_us : first_us);
+    while (result == OMNI_OK && got < max_rx) {
+        result = link_rx(b, route, rx, max_rx, &got);
+        if (got != seen) {
+            seen = got;
+            wait_start(&w, gap_us);
+        } else if (wait_over(&w)) {
+            break;
+        }
+        OMNI_STM32_ONEWIRE_WAIT();
+    }
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+    if (route != 0U) {
+        onewire_dma_stop(route);
+        R(b, CR3) = 0;
+        onewire_cache(true);
+        for (uint16_t i = 0; i < got; i++) rx[i] = onewire_buf[i];
+    }
+#endif
+    usart_clear_errors(b);
+    *received = got;
+    return result;
+}
+#endif /* OMNI_AP_BOOT */
 
 #endif
 
-#endif /* OMNI_ESC_BOOT */
+#endif /* OMNI_ESC_BOOT || OMNI_AP_BOOT */

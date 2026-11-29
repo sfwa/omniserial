@@ -313,12 +313,95 @@ int t_esc_info(const uint8_t* reply, int n, uint32_t out[7])
 
 static omni_port_hw_t esc_hw;
 
+/* The info of the last connect, which the sessions below are given; t_esc_forget() clears it. */
+static omni_esc_boot_info_t esc_info;
+void t_esc_forget(void) { memset(&esc_info, 0, sizeof esc_info); }
+
 int t_esc_connect(uint32_t out[7])
 {
-    omni_esc_boot_info_t info;
-    const int r = omni_esc_boot_connect(&esc_hw, &info);
-    if (r == OMNI_OK) info_out(&info, out);
+    const int r = omni_esc_boot_connect(&esc_hw, &esc_info);
+    if (r == OMNI_OK) info_out(&esc_info, out);
     return r;
 }
 
-int t_esc_read(uint16_t address, uint8_t* out, uint32_t n) { return omni_esc_boot_read(&esc_hw, address, out, n); }
+int t_esc_read(uint32_t address, uint8_t* out, uint32_t n) { return omni_esc_boot_read(&esc_hw, &esc_info, address, out, n); }
+int t_esc_buffer_message(uint16_t n, uint8_t* out) { return omni_esc_boot_buffer_message(n, out); }
+int t_esc_program_message(uint8_t* out) { return omni_esc_boot_program_message(out); }
+int t_esc_erase_message(uint8_t* out) { return omni_esc_boot_erase_message(out); }
+int t_esc_erase(uint32_t address) { return omni_esc_boot_erase(&esc_hw, &esc_info, address); }
+int t_esc_write(uint32_t address, const uint8_t* data, uint32_t n)
+{
+    return omni_esc_boot_write(&esc_hw, &esc_info, address, data, n);
+}
+int t_esc_verify(uint32_t address, const uint8_t* data, uint32_t n)
+{
+    return omni_esc_boot_verify(&esc_hw, &esc_info, address, data, n);
+}
+int t_esc_flash(uint16_t page, uint32_t address, const uint8_t* data, uint32_t n)
+{
+    return omni_esc_boot_flash(&esc_hw, &esc_info, page, address, data, n);
+}
+int t_esc_page(uint16_t signature)
+{
+    omni_esc_boot_info_t info = {.signature = signature};
+    return omni_esc_boot_page(&info);
+}
+int t_esc_shift(uint16_t signature)
+{
+    omni_esc_boot_info_t info = {.signature = signature};
+    return (int)omni_esc_boot_shift(&info);
+}
+uint32_t t_esc_am32_settings(uint16_t signature)
+{
+    omni_esc_boot_info_t info = {.signature = signature};
+    return omni_esc_boot_am32_settings(&info);
+}
+
+/* ---- ArduPilot bootloader ------------------------------------------------------------------- */
+
+#include "ap_boot.h"
+
+static const omni_port_hw_t ap_hw = {.usart = 3, .tx_pin = OMNI_PIN('B', 10, 7), .rx_pin = OMNI_PIN('B', 11, 7)};
+
+int t_ap_command(uint8_t opcode, uint8_t* out) { return omni_ap_boot_command(opcode, out); }
+int t_ap_get_device(uint8_t param, uint8_t* out) { return omni_ap_boot_get_device(param, out); }
+int t_ap_prog_multi(const uint8_t* data, uint16_t n, uint8_t* out) { return omni_ap_boot_prog_multi(data, n, out); }
+int t_ap_set_baud(uint32_t baud, uint8_t* out) { return omni_ap_boot_set_baud(baud, out); }
+int t_ap_reply(const uint8_t* reply, int reply_n, int n, uint8_t* data, uint8_t* status)
+{
+    return omni_ap_boot_reply(reply, (uint16_t)reply_n, (uint16_t)n, data, status);
+}
+uint32_t t_ap_image_crc(const uint8_t* image, uint32_t n, uint32_t fw_size)
+{
+    return omni_ap_boot_image_crc(image, n, fw_size);
+}
+int t_ap_attach(void) { return omni_hal_link_attach(&ap_hw); }
+int t_ap_sync(uint32_t timeout_ms) { return omni_ap_boot_sync(&ap_hw, 0, timeout_ms); }
+int t_ap_identify(uint32_t out[4])
+{
+    omni_ap_boot_info_t info;
+    const int r = omni_ap_boot_identify(&ap_hw, 0, &info);
+    if (r == OMNI_OK) {
+        out[0] = info.bl_rev;
+        out[1] = info.board_id;
+        out[2] = info.board_rev;
+        out[3] = info.fw_size;
+    }
+    return r;
+}
+int t_ap_erase(void) { return omni_ap_boot_erase(&ap_hw, 0, false); }
+int t_ap_program(const uint8_t* data, uint32_t n) { return omni_ap_boot_program(&ap_hw, 0, data, n); }
+int t_ap_get_crc(uint32_t* crc) { return omni_ap_boot_get_crc(&ap_hw, 0, crc); }
+int t_ap_boot(void) { return omni_ap_boot_boot(&ap_hw, 0); }
+
+static int read_memory(void* ctx, uint32_t offset, uint8_t* out, uint16_t n)
+{
+    memcpy(out, (const uint8_t*)ctx + offset, n);
+    return OMNI_OK;
+}
+
+int t_ap_flash(const uint8_t* image, uint32_t n, uint32_t fw_size)
+{
+    omni_ap_boot_info_t info = {.bl_rev = 5, .fw_size = fw_size};
+    return omni_ap_boot_flash(&ap_hw, 0, &info, read_memory, (void*)(uintptr_t)image, n);
+}
