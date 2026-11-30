@@ -3,11 +3,11 @@
  * the families µBL supports.  Use it with -DOMNI_HAL_HEADER='"omni_hal_stm32.h"' and
  * -Iports/stm32, and build ports/stm32/omni_hal_stm32.c with the library.
  *
- *              USART (RX, TX, half duplex, IDLE)   inversion   capture, PWM   DShot output (DMA)   one-wire
- *     F0       yes                                 yes         yes            not yet              no
- *     F3       yes                                 yes         yes            not yet              yes
- *     F4       yes                                 no          yes            not yet              yes
- *     H7       yes                                 yes         yes            yes, and bidirectional yes
+ *              USART (RX, TX, half duplex, IDLE)   inversion   capture, PWM   DShot / 4PM (DMA)       one-wire
+ *     F0       yes                                 yes         yes            not yet                   no
+ *     F3       yes                                 yes         yes            not yet                   yes
+ *     F4       yes                                 no          yes            not yet                   yes
+ *     H7       yes                                 yes         yes            yes (bidir DShot, 4PM)  yes
  *
  * One-wire (the ESC bootloader link) is bit-banged on the timer pin with the DWT cycle counter,
  * interrupts masked for each whole exchange.
@@ -31,14 +31,14 @@
  *
  * Interrupt work: a received byte, a captured edge, a sent byte, each is one interrupt.  At 420000
  * baud that is 42000 a second per port; edge capture (RC input) is an interrupt per edge.  DShot
- * frames and their bidirectional replies go by DMA: per frame, a DMA interrupt at its end, a timer
- * update when it has ended, and one when the reply window closes and the reply's edges, captured
- * into a buffer, go to the port together.
+ * and 4PM frames and their bidirectional replies go by DMA: for DShot, a DMA interrupt at its
+ * end, a timer update when it has ended, and one when the reply window closes; for 4PM, channels
+ * share a free-running timer independently with a DMA interrupt on edge n-1, one CC interrupt on the
+ * final edge for turnaround, and one deterministic DMA TC interrupt once all reply edges arrive.
  *
- * H7: DShot frames are sent by DMA from the HAL's own buffers, which must be in memory DMA1/DMA2
- * can reach (AXI SRAM or SRAM1-3, not DTCM): OMNI_STM32_DMA_SECTION names a linker section for
- * them (default: ordinary .bss, which must then be placed there).  The data cache is cleaned
- * before each transfer when it is on.
+ * H7: DShot and 4PM DMA buffers must be in memory DMA1/DMA2 can reach (AXI SRAM or SRAM1-3, not
+ * DTCM): OMNI_STM32_DMA_SECTION names a linker section for them (default: ordinary .bss, which must
+ * then be placed there).  The data cache is cleaned before each transfer when it is on.
  */
 #ifndef OMNI_HAL_STM32_H
 #define OMNI_HAL_STM32_H

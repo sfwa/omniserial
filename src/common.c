@@ -7,7 +7,7 @@ const char* omni_protocol_name(uint8_t protocol)
 {
     static const char* const names[OMNI_PROTO_COUNT] = {
         "none", "PWM", "OneShot125", "PPM", "DShot", "bidirectional DShot", "SBUS", "CRSF", "iBUS",
-        "iBUS sensor", "DSM", "SRXL2", "ESC telemetry",
+        "iBUS sensor", "DSM", "SRXL2", "ESC telemetry", "4PM",
     };
     return protocol < OMNI_PROTO_COUNT ? names[protocol] : "?";
 }

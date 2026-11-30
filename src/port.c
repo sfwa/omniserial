@@ -20,7 +20,7 @@ static uint32_t role_detects(uint8_t role)
     case OMNI_ROLE_RC_INPUT:
         return OMNI_PROTOS_RC_INPUT;
     case OMNI_ROLE_CONSUMER:
-        return OMNI_PROTOS_RC_INPUT | OMNI_PROTOS_DSHOT;
+        return OMNI_PROTOS_RC_INPUT | OMNI_PROTOS_DSHOT | OMNI_PROTO_BIT(OMNI_PROTO_FOURPM);
     case OMNI_ROLE_SENSOR:
         return OMNI_PROTO_BIT(OMNI_PROTO_IBUS_TELEM) | OMNI_PROTO_BIT(OMNI_PROTO_SRXL2);
     case OMNI_ROLE_OBSERVER:
@@ -35,10 +35,11 @@ static uint32_t role_protocols(uint8_t role)
 {
     switch (role) {
     case OMNI_ROLE_ACTUATOR:
-        return OMNI_PROTO_BIT(OMNI_PROTO_PWM) | OMNI_PROTO_BIT(OMNI_PROTO_ONESHOT125) | OMNI_PROTOS_DSHOT;
+        return OMNI_PROTO_BIT(OMNI_PROTO_PWM) | OMNI_PROTO_BIT(OMNI_PROTO_ONESHOT125) | OMNI_PROTOS_DSHOT |
+               OMNI_PROTO_BIT(OMNI_PROTO_FOURPM);
     case OMNI_ROLE_SOURCE:
         return OMNI_PROTO_BIT(OMNI_PROTO_SBUS) | OMNI_PROTO_BIT(OMNI_PROTO_CRSF) | OMNI_PROTO_BIT(OMNI_PROTO_IBUS_RC) |
-               OMNI_PROTO_BIT(OMNI_PROTO_DSM) | OMNI_PROTO_BIT(OMNI_PROTO_ESC_TELEM);
+               OMNI_PROTO_BIT(OMNI_PROTO_DSM) | OMNI_PROTO_BIT(OMNI_PROTO_ESC_TELEM) | OMNI_PROTO_BIT(OMNI_PROTO_FOURPM);
     case OMNI_ROLE_RC_INPUT:
         return OMNI_PROTOS_RC_INPUT | OMNI_PROTO_BIT(OMNI_PROTO_ESC_TELEM);
     default:
@@ -55,6 +56,9 @@ static uint32_t built(void)
 #endif
 #if OMNI_DSHOT
     m |= OMNI_PROTOS_DSHOT;
+#endif
+#if OMNI_FOURPM
+    m |= OMNI_PROTO_BIT(OMNI_PROTO_FOURPM);
 #endif
 #if OMNI_SBUS
     m |= OMNI_PROTO_BIT(OMNI_PROTO_SBUS);
@@ -128,16 +132,20 @@ static bool uses_timer(const omni_port_t* p)
     return (p->caps & OMNI_CAN_CAPTURE) && (p->det.allowed & (OMNI_PROTOS_TIMER | OMNI_PROTOS_UART));
 }
 
-/* The capture clock the port asks for: fast enough for DShot and UART bit times if it may hear them. */
+/* The capture clock the port asks for: fast enough for DShot, 4PM and UART bit times if it may hear them. */
 static uint32_t capture_hz(const omni_port_t* p)
 {
-    return (p->det.allowed & (OMNI_PROTOS_DSHOT | OMNI_PROTOS_UART)) ? CAPTURE_FAST_HZ : CAPTURE_SLOW_HZ;
+    return (p->det.allowed & (OMNI_PROTOS_DSHOT | OMNI_PROTO_BIT(OMNI_PROTO_FOURPM) | OMNI_PROTOS_UART))
+               ? CAPTURE_FAST_HZ
+               : CAPTURE_SLOW_HZ;
 }
 
 /* What the port needs its timer's counter to be: ports sharing a timer must agree. */
 static uint32_t timebase(const omni_port_t* p)
 {
-    if (p->cfg.role == OMNI_ROLE_ACTUATOR) {
+    if (p->cfg.role == OMNI_ROLE_ACTUATOR ||
+        (p->cfg.role == OMNI_ROLE_SOURCE && p->cfg.protocol == OMNI_PROTO_FOURPM)) {
+        if (p->cfg.protocol == OMNI_PROTO_FOURPM) return 0x30000000U;
         if (OMNI_PROTO_BIT(p->cfg.protocol) & OMNI_PROTOS_DSHOT) return 0x20000000U | p->cfg.rate;
         return 0x10000000U | p->cfg.period_us;
     }
@@ -407,12 +415,18 @@ static void frame(omni_port_t* p, omni_frame_t* f, uint32_t now_ms)
     case OMNI_FRAME_PULSE:
         event(p, OMNI_EV_PULSE, now_ms)->u.pulse = f->u.pulse;
         break;
+    case OMNI_FRAME_FOURPM_CMD:
+        event(p, OMNI_EV_FOURPM_CMD, now_ms)->u.fourpm_cmd = f->u.fourpm.cmd;
+        break;
+    case OMNI_FRAME_FOURPM_TELEM:
+        event(p, OMNI_EV_FOURPM_TELEM, now_ms)->u.fourpm_telem = f->u.fourpm.telem;
+        break;
     default:
         break;
     }
 }
 
-/* ---- Bidirectional DShot replies ----------------------------------------------------------- */
+/* ---- Bidirectional DShot and 4PM replies ------------------------------------------------- */
 
 #if OMNI_DSHOT
 static void dshot_reply(omni_port_t* p, uint32_t now_ms)
@@ -428,6 +442,22 @@ static void dshot_reply(omni_port_t* p, uint32_t now_ms)
     omni_event_t* e = event(p, OMNI_EV_DSHOT_TELEM, now_ms);
     omni_dshot_telem(v, p->edt.state == OMNI_EDT_ON, &e->u.dshot_telem);
     if (p->edt.state != before) event(p, OMNI_EV_EDT, now_ms)->u.edt = p->edt;
+}
+#endif
+
+#if OMNI_FOURPM
+static void fourpm_reply(omni_port_t* p, uint32_t now_ms)
+{
+    const uint8_t n = p->reply_n;
+    p->reply_n = 0;
+    uint8_t raw[OMNI_FOURPM_TELEM_SIZE];
+    if (n != OMNI_FOURPM_TELEM_EDGES ||
+        omni_fourpm_decode_edges(p->reply, n, &p->clock, &p->fourpm_timing, raw, OMNI_FOURPM_TELEM_SIZE) != OMNI_OK)
+        return;
+    omni_fourpm_telem_t telem;
+    if (omni_fourpm_unpack_telem(raw, &telem) != OMNI_OK) return;
+    link_up(p, now_ms);
+    event(p, OMNI_EV_FOURPM_TELEM, now_ms)->u.fourpm_telem = telem;
 }
 #endif
 
@@ -452,6 +482,7 @@ static int check(const omni_port_hw_t* hw, const omni_port_config_t* c, uint8_t 
 {
     if (c->role < OMNI_ROLE_RC_INPUT || c->role > OMNI_ROLE_SOURCE) return OMNI_E_ARGUMENT;
     if (c->ibus_variant != OMNI_IBUS_14CH && c->ibus_variant != OMNI_IBUS_18CH) return OMNI_E_ARGUMENT;
+    if (c->fourpm_scale > OMNI_FOURPM_SCALE_MAX) return OMNI_E_ARGUMENT;
     if (c->protocol == OMNI_PROTO_NONE) {
         if (c->role == OMNI_ROLE_ACTUATOR || c->role == OMNI_ROLE_SOURCE) return OMNI_E_ARGUMENT;
         if ((c->allowed & OMNI_PROTO_BIT(OMNI_PROTO_SRXL2)) && c->srxl2_policy == OMNI_SRXL2_DEVICE &&
@@ -469,13 +500,14 @@ static int check(const omni_port_hw_t* hw, const omni_port_config_t* c, uint8_t 
         if (sends && hw->tx_pin == OMNI_NO_PIN) return OMNI_E_UNSUPPORTED;
     } else {
         if (!(caps & OMNI_CAN_CAPTURE)) return OMNI_E_UNSUPPORTED;
-        if (c->role == OMNI_ROLE_ACTUATOR) {
+        if (c->role == OMNI_ROLE_ACTUATOR || (c->role == OMNI_ROLE_SOURCE && c->protocol == OMNI_PROTO_FOURPM)) {
             if ((bit & OMNI_PROTOS_DSHOT) && (c->rate != OMNI_DSHOT150 && c->rate != OMNI_DSHOT300 && c->rate != OMNI_DSHOT600))
                 return OMNI_E_ARGUMENT;
             if ((bit & OMNI_PROTOS_DSHOT) && !(c->dshot_zero == 0U && c->dshot_one == 0U) &&
                 (c->dshot_zero < 100U || c->dshot_zero >= c->dshot_one || c->dshot_one > 900U))
                 return OMNI_E_ARGUMENT;
-            if ((bit & OMNI_PROTOS_DSHOT) && hw->dma == 0U) return OMNI_E_UNSUPPORTED;
+            if ((bit & (OMNI_PROTOS_DSHOT | OMNI_PROTO_BIT(OMNI_PROTO_FOURPM))) && hw->dma == 0U)
+                return OMNI_E_UNSUPPORTED;
         }
     }
     return OMNI_OK;
@@ -493,6 +525,16 @@ static int start_output(omni_port_t* p)
             r = omni_dshot_timing(c->rate, p->clock.hz, defaults ? OMNI_DSHOT_ZERO_DEFAULT : c->dshot_zero,
                                   defaults ? OMNI_DSHOT_ONE_DEFAULT : c->dshot_one, &p->dshot_timing);
         if (r == OMNI_OK) p->status.dshot_rate = c->rate;
+        return r;
+    }
+#endif
+#if OMNI_FOURPM
+    if (c->protocol == OMNI_PROTO_FOURPM) {
+        const uint8_t scale = c->fourpm_scale ? c->fourpm_scale : OMNI_FOURPM_SCALE_DEFAULT;
+        int r = omni_hal_edges_start(p->hw, true, &p->clock);
+        if (r != OMNI_OK) return r;
+        r = omni_fourpm_timing(p->clock.hz, scale, &p->fourpm_timing);
+        if (r != OMNI_OK) omni_hal_edges_stop(p->hw);
         return r;
     }
 #endif
@@ -518,6 +560,7 @@ int omni_port_init(omni_port_t* p, const omni_port_hw_t* hw, const omni_port_con
     const int r = check(hw, &p->cfg, p->caps);
     if (r != OMNI_OK) return r;
     p->det.ibus_variant = cfg->ibus_variant;
+    p->det.fourpm_scale = cfg->fourpm_scale;
 #if OMNI_SRXL2
     p->det.uart_first = (uint8_t)(srxl2_may_join(p) && (cfg->allowed & OMNI_PROTO_BIT(OMNI_PROTO_SRXL2)) != 0U);
 #endif
@@ -529,7 +572,9 @@ int omni_port_init(omni_port_t* p, const omni_port_hw_t* hw, const omni_port_con
     p->status.detection = p->last_state = p->det.state;
     p->status.protocol = p->last_protocol = p->det.protocol;
     p->pending_profile = 0xFF;
-    if (cfg->role == OMNI_ROLE_ACTUATOR) {
+    const bool timer_out =
+        cfg->role == OMNI_ROLE_ACTUATOR || (cfg->role == OMNI_ROLE_SOURCE && cfg->protocol == OMNI_PROTO_FOURPM);
+    if (timer_out) {
         const int o = start_output(p);
         if (o != OMNI_OK) return o;
         p->output = 1;
@@ -559,9 +604,14 @@ void omni_port_stop(omni_port_t* p)
 #if OMNI_DSHOT
         if (OMNI_PROTO_BIT(p->cfg.protocol) & OMNI_PROTOS_DSHOT) omni_hal_waveform_stop(p->hw);
 #endif
-#if OMNI_PULSE
-        if (!(OMNI_PROTO_BIT(p->cfg.protocol) & OMNI_PROTOS_DSHOT)) omni_hal_pulse_stop(p->hw);
+#if OMNI_FOURPM
+        if (p->cfg.protocol == OMNI_PROTO_FOURPM) omni_hal_edges_stop(p->hw);
 #endif
+#if OMNI_PULSE
+        if (p->cfg.protocol == OMNI_PROTO_PWM || p->cfg.protocol == OMNI_PROTO_ONESHOT125)
+            omni_hal_pulse_stop(p->hw);
+#endif
+        p->tx_finished = p->tx_started;
     }
     p->output = 0;
     p->started = 0;
@@ -569,7 +619,7 @@ void omni_port_stop(omni_port_t* p)
 
 void omni_port_redetect(omni_port_t* p, uint32_t now_ms)
 {
-    if (!p->started || p->cfg.role == OMNI_ROLE_ACTUATOR) return;
+    if (!p->started || p->output) return;
     if (p->cfg.protocol != OMNI_PROTO_NONE) {
         omni_detect_fixed(&p->det, p->cfg.protocol, profile_of(&p->cfg), p->caps, now_ms);
     } else {
@@ -652,9 +702,12 @@ static void edges(omni_port_t* p, uint32_t now_ms)
         const omni_edge_t e = p->edges[p->edge_tail % OMNI_EDGE_RING];
         p->edge_tail++;
         count++;
-#if OMNI_DSHOT
+#if OMNI_DSHOT || OMNI_FOURPM
         if (p->cfg.role == OMNI_ROLE_ACTUATOR) {
             if (p->reply_n < sizeof(p->reply) / sizeof(p->reply[0])) p->reply[p->reply_n++] = e;
+#if OMNI_FOURPM
+            if (p->cfg.protocol == OMNI_PROTO_FOURPM && p->reply_n == OMNI_FOURPM_TELEM_EDGES) fourpm_reply(p, now_ms);
+#endif
             continue;
         }
 #endif
@@ -664,9 +717,14 @@ static void edges(omni_port_t* p, uint32_t now_ms)
     }
     if (count != 0U) return;
     /* Quiet since the last poll: frames that end with a gap end now. */
-#if OMNI_DSHOT
+#if OMNI_DSHOT || OMNI_FOURPM
     if (p->cfg.role == OMNI_ROLE_ACTUATOR) {
-        dshot_reply(p, now_ms);
+#if OMNI_DSHOT
+        if (OMNI_PROTO_BIT(p->cfg.protocol) & OMNI_PROTOS_DSHOT) dshot_reply(p, now_ms);
+#endif
+#if OMNI_FOURPM
+        if (p->cfg.protocol == OMNI_PROTO_FOURPM) fourpm_reply(p, now_ms);
+#endif
         return;
     }
 #endif
@@ -699,7 +757,7 @@ void omni_port_poll(omni_port_t* p, uint32_t now_ms)
         event(p, OMNI_EV_LINK, now_ms)->u.link = 0;
         if (p->cfg.redetect && p->cfg.protocol == OMNI_PROTO_NONE) omni_port_redetect(p, now_ms);
     }
-    if (p->cfg.role != OMNI_ROLE_ACTUATOR) {
+    if (!p->output) {
         uint8_t listen, profile;
         if (omni_detect_poll(&p->det, now_ms, &listen, &profile)) (void)listen_to(p, listen, profile, now_ms);
     }
@@ -773,6 +831,66 @@ int omni_port_dshot(omni_port_t* p, uint16_t value, bool telemetry, uint32_t now
     (void)value;
     (void)telemetry;
     (void)now_ms;
+    return OMNI_E_UNSUPPORTED;
+#endif
+}
+
+int omni_port_fourpm(omni_port_t* p, const omni_fourpm_cmd_t* cmd, uint32_t now_ms)
+{
+#if OMNI_FOURPM
+    if (!p || !cmd) return OMNI_E_ARGUMENT;
+    if (!p->output || p->cfg.protocol != OMNI_PROTO_FOURPM) return OMNI_E_STATE;
+    if (cmd->mode > OMNI_FOURPM_MODE_CONTROL || cmd->value > 0x0FFFU) return OMNI_E_RANGE;
+    if (tx_busy(p)) return OMNI_E_BUSY;
+    const bool listen_reply = p->cfg.role == OMNI_ROLE_ACTUATOR;
+    if (listen_reply) {
+        /* Drain any completed reply if the application sends faster than it polls. */
+        edges(p, now_ms);
+        p->reply_n = 0;
+    }
+    uint8_t frame_bytes[OMNI_FOURPM_CMD_SIZE];
+    omni_fourpm_pack_cmd(cmd, frame_bytes);
+    int r = omni_fourpm_encode_intervals(&p->fourpm_timing, frame_bytes, OMNI_FOURPM_CMD_SIZE, p->fourpm_intervals);
+    if (r != OMNI_OK) return r;
+    p->tx_started++;
+    r = omni_hal_edges_send(p->hw, p->fourpm_intervals, OMNI_FOURPM_CMD_INTERVALS,
+                            listen_reply ? OMNI_FOURPM_TELEM_EDGES : 0U);
+    if (r != OMNI_OK) {
+        p->tx_started--;
+        return r;
+    }
+    if (listen_reply) {
+        /* If the HAL flushed a just-completed previous reply while cancelling capture, deliver it. */
+        edges(p, now_ms);
+        p->reply_n = 0;
+    }
+    return OMNI_OK;
+#else
+    (void)p;
+    (void)cmd;
+    (void)now_ms;
+    return OMNI_E_UNSUPPORTED;
+#endif
+}
+
+int omni_port_fourpm_telem(omni_port_t* p, const omni_fourpm_telem_t* telem)
+{
+#if OMNI_FOURPM
+    if (!p || !telem) return OMNI_E_ARGUMENT;
+    if (!p->output || p->cfg.role != OMNI_ROLE_SOURCE || p->cfg.protocol != OMNI_PROTO_FOURPM) return OMNI_E_STATE;
+    if (telem->aux_id > 7U || telem->period_code > 0x0FFFU) return OMNI_E_RANGE;
+    if (tx_busy(p)) return OMNI_E_BUSY;
+    uint8_t frame_bytes[OMNI_FOURPM_TELEM_SIZE];
+    omni_fourpm_pack_telem(telem, frame_bytes);
+    int r = omni_fourpm_encode_intervals(&p->fourpm_timing, frame_bytes, OMNI_FOURPM_TELEM_SIZE, p->fourpm_intervals);
+    if (r != OMNI_OK) return r;
+    p->tx_started++;
+    r = omni_hal_edges_send(p->hw, p->fourpm_intervals, OMNI_FOURPM_TELEM_INTERVALS, 0U);
+    if (r != OMNI_OK) p->tx_started--;
+    return r;
+#else
+    (void)p;
+    (void)telem;
     return OMNI_E_UNSUPPORTED;
 #endif
 }

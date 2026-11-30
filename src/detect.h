@@ -23,6 +23,7 @@
 #include "dsm.h"
 #include "dshot.h"
 #include "esc_telem.h"
+#include "fourpm.h"
 #include "ibus.h"
 #include "pulse.h"
 #include "sbus.h"
@@ -67,6 +68,8 @@ enum {
     OMNI_FRAME_ESC = 6,        /* esc */
     OMNI_FRAME_DSHOT = 7,      /* dshot */
     OMNI_FRAME_PULSE = 8,      /* pulse (PWM, OneShot125) */
+    OMNI_FRAME_FOURPM_CMD = 9,   /* fourpm (command frame, 3 bytes) */
+    OMNI_FRAME_FOURPM_TELEM = 10,/* fourpm (telemetry reply, 4 bytes) */
 };
 
 typedef struct {
@@ -85,6 +88,7 @@ typedef struct {
         omni_esc_telem_t esc;
         omni_dshot_rx_frame_t dshot;
         omni_pulse_t pulse;
+        omni_fourpm_rx_frame_t fourpm;
     } u;
 } omni_frame_t;
 
@@ -99,6 +103,7 @@ typedef struct {
     uint8_t next_profile;      /* scan position */
     uint8_t suggested;         /* profile named by edge timing, or 0xFF */
     uint8_t ibus_variant;      /* OMNI_IBUS_14CH unless configured (it cannot be detected) */
+    uint8_t fourpm_scale;        /* 0 or 1: Standard 4PM; 2..16: scaled profile */
     uint8_t uart_first;        /* start at the first UART profile, not edges (an SRXL2 device must
                                   hear a master's start-up handshakes at 115200) */
     uint16_t dshot_rate;
@@ -137,6 +142,9 @@ typedef struct {
 #if OMNI_DSHOT
     omni_dshot_rx_t dshot;
 #endif
+#if OMNI_FOURPM
+    omni_fourpm_rx_t fourpm;
+#endif
     /* UART bit timing from edges */
     uint32_t bit_min_ns[2];    /* two shortest intervals between edges */
     uint16_t bit_edges;
@@ -154,7 +162,7 @@ void omni_detect_fixed(omni_detect_t* d, uint8_t protocol, uint8_t profile, uint
 /* Feed traffic.  Each returns true with *out set when a frame completed. */
 bool omni_detect_byte(omni_detect_t* d, uint8_t byte, uint8_t flags, uint32_t now_ms, omni_frame_t* out);
 bool omni_detect_edge(omni_detect_t* d, const omni_clock_t* c, const omni_edge_t* e, omni_frame_t* out);
-/* Edge recognisers whose frames end with a quiet line (DShot, PPM) need to hear it. */
+/* Edge recognisers whose frames end with a quiet line (DShot, 4PM, PPM) need to hear it. */
 bool omni_detect_quiet(omni_detect_t* d, const omni_clock_t* c, omni_frame_t* out);
 
 /* Identify protocol now, listening as it is (an SRXL2 handshake to answer at once). */

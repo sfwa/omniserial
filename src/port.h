@@ -49,6 +49,7 @@ typedef struct {
     uint16_t dshot_zero;       /* DShot output pulse widths, per mille of the bit (OMNI_DSHOT_ZERO_* and */
     uint16_t dshot_one;        /* _ONE_*, src/dshot.h); both 0: the defaults */
     uint32_t period_us;        /* PWM and OneShot125 output period */
+    uint8_t fourpm_scale;        /* 4PM timing scale: 0 or 1 = Standard 4PM, 2..16 = scaled */
     uint8_t srxl2_policy;      /* OMNI_SRXL2_PASSIVE, or OMNI_SRXL2_DEVICE to join as srxl2_id */
     uint8_t srxl2_id;          /* device ID: high nibble the type, low nibble the unit */
     uint32_t srxl2_uid;
@@ -79,6 +80,8 @@ enum {
     OMNI_EV_SRXL2 = 14,        /* u.srxl2: our device session changed (joined, baud) */
     OMNI_EV_HAL_ERROR = 15,    /* u.result: the HAL refused a configuration */
     OMNI_EV_OVERRUN = 16,      /* u.lost: events dropped because the queue was full */
+    OMNI_EV_FOURPM_CMD = 17,     /* u.fourpm_cmd: a 4PM command received (consumer, observer) */
+    OMNI_EV_FOURPM_TELEM = 18,   /* u.fourpm_telem: a 4PM telemetry reply (actuator, observer) */
 };
 
 typedef struct {
@@ -101,6 +104,8 @@ typedef struct {
         omni_dshot_telem_t dshot_telem;
         omni_edt_t edt;
         omni_pulse_t pulse;
+        omni_fourpm_cmd_t fourpm_cmd;
+        omni_fourpm_telem_t fourpm_telem;
         struct {
             uint8_t master;    /* 0 until a master has addressed us */
             uint32_t baud;
@@ -135,7 +140,7 @@ typedef struct omni_port {
     uint8_t started;
     uint8_t listen;            /* OMNI_LISTEN_* applied to the hardware */
     uint8_t profile;
-    uint8_t output;            /* an output (PWM, DShot) is running */
+    uint8_t output;            /* a timer output (PWM, DShot, 4PM) is running */
     uint8_t last_state, last_protocol;
     uint8_t pending_profile;   /* UART profile to change to once the reply in flight has gone */
     uint8_t tx_started;        /* sends started (poll) ... */
@@ -175,6 +180,12 @@ typedef struct omni_port {
     omni_dshot_timing_t dshot_timing;
     omni_edt_t edt;
     uint16_t compare[17];
+#endif
+#if OMNI_FOURPM
+    omni_fourpm_timing_t fourpm_timing;
+    uint32_t fourpm_intervals[OMNI_FOURPM_MAX_INTERVALS];
+#endif
+#if OMNI_DSHOT || OMNI_FOURPM
     omni_edge_t reply[24];
     uint8_t reply_n;
 #endif
@@ -212,6 +223,11 @@ int omni_port_pulse(omni_port_t* p, uint32_t width_ns);
 /* Actuator, DShot: one frame (value 0 stop, 1..47 commands, 48..2047 throttle).  Bidirectional
  * ports then listen for the reply, which arrives as OMNI_EV_DSHOT_TELEM. */
 int omni_port_dshot(omni_port_t* p, uint16_t value, bool telemetry, uint32_t now_ms);
+/* Actuator or source, 4PM: send one 3-byte command frame.  On an actuator port, listens for the
+ * 4-byte telemetry reply, which arrives as OMNI_EV_FOURPM_TELEM. */
+int omni_port_fourpm(omni_port_t* p, const omni_fourpm_cmd_t* cmd, uint32_t now_ms);
+/* Source, 4PM: send one 4-byte telemetry frame. */
+int omni_port_fourpm_telem(omni_port_t* p, const omni_fourpm_telem_t* telem);
 /* Source: channel values in the protocol's own encoding (SBUS, CRSF: 172..1811 nominal; iBUS:
  * microseconds; DSM: 11-bit).  flags: SBUS flag byte. */
 int omni_port_send_channels(omni_port_t* p, const uint16_t* values, uint8_t n, uint8_t flags);

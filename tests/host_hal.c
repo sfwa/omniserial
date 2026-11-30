@@ -19,6 +19,9 @@ typedef struct {
     uint32_t waveform_bit_ns;
     uint16_t compare[32];
     uint8_t compare_n;
+    int edges_on, edges_idle_high, edges_sends, edges_reply_edges;
+    uint32_t intervals[24];
+    uint8_t intervals_n;
     uint8_t tx[1024];
     int tx_n;
     int refuse;                 /* the next start fails with this */
@@ -135,6 +138,36 @@ void omni_hal_waveform_stop(const omni_port_hw_t* hw)
     units[hw->timer % UNITS].waveform_on = 0;
 }
 
+int omni_hal_edges_start(const omni_port_hw_t* hw, bool idle_high, omni_clock_t* clock)
+{
+    unit_t* u = &units[hw->timer % UNITS];
+    const int r = refused(u);
+    if (r) return r;
+    u->edges_on = 1;
+    u->edges_idle_high = idle_high;
+    clock->hz = 240000000U;
+    clock->bits = 32;
+    clock->epoch = ++epoch;
+    return OMNI_OK;
+}
+
+int omni_hal_edges_send(const omni_port_hw_t* hw, const uint32_t* intervals, uint8_t n, uint8_t reply_edges)
+{
+    unit_t* u = &units[hw->timer % UNITS];
+    if (!u->edges_on) return OMNI_E_STATE;
+    if (n == 0U || n > 24U) return OMNI_E_ARGUMENT;
+    memcpy(u->intervals, intervals, (size_t)n * sizeof(uint32_t));
+    u->intervals_n = n;
+    u->edges_sends++;
+    u->edges_reply_edges = reply_edges;
+    return OMNI_OK;
+}
+
+void omni_hal_edges_stop(const omni_port_hw_t* hw)
+{
+    units[hw->timer % UNITS].edges_on = 0;
+}
+
 /* ---- For the tests ------------------------------------------------------------------------- */
 
 void host_reset(void)
@@ -175,6 +208,23 @@ void host_timer(int unit, uint32_t out[11])
     out[8] = (uint32_t)u->waveform_sends;
     out[9] = (uint32_t)u->waveform_capture;
     out[10] = u->waveform_bit_ns;
+}
+
+/* edges_on, idle_high, sends, reply_edges */
+void host_edges(int unit, uint32_t out[4])
+{
+    const unit_t* u = &units[unit % UNITS];
+    out[0] = (uint32_t)u->edges_on;
+    out[1] = (uint32_t)u->edges_idle_high;
+    out[2] = (uint32_t)u->edges_sends;
+    out[3] = (uint32_t)u->edges_reply_edges;
+}
+
+int host_intervals(int unit, uint32_t* out)
+{
+    const unit_t* u = &units[unit % UNITS];
+    memcpy(out, u->intervals, (size_t)u->intervals_n * sizeof(uint32_t));
+    return u->intervals_n;
 }
 
 int host_compare(int unit, uint16_t* out)

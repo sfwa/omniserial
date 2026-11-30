@@ -50,6 +50,7 @@ static const uint8_t threshold[OMNI_PROTO_COUNT] = {
     5,  /* DSM, and a decided resolution */
     3,  /* SRXL2 */
     3,  /* ESC telemetry, framed by gaps */
+    4,  /* 4PM */
 };
 
 #define EDGE_DWELL_PULSE_MS 120U    /* five 50 Hz PWM pulses */
@@ -101,6 +102,9 @@ static void reset_parsers(omni_detect_t* d)
 #if OMNI_DSHOT
     omni_dshot_rx_reset(&d->dshot);
 #endif
+#if OMNI_FOURPM
+    omni_fourpm_rx_reset(&d->fourpm, d->fourpm_scale);
+#endif
     d->bit_min_ns[0] = d->bit_min_ns[1] = 0xFFFFFFFFU;
     d->bit_edges = 0;
     d->idle_longest_ns = 0;
@@ -110,9 +114,11 @@ static void reset_parsers(omni_detect_t* d)
 void omni_detect_start(omni_detect_t* d, uint32_t allowed, uint8_t caps, uint32_t now_ms)
 {
     const uint8_t variant = d->ibus_variant;
+    const uint8_t fourpm_scale = d->fourpm_scale;
     const uint8_t uart_first = d->uart_first;
     omni_zero(d, sizeof(*d));
     d->ibus_variant = variant;
+    d->fourpm_scale = fourpm_scale;
     d->uart_first = uart_first;
     d->allowed = allowed;
     d->caps = caps;
@@ -366,6 +372,20 @@ bool omni_detect_edge(omni_detect_t* d, const omni_clock_t* c, const omni_edge_t
         }
     }
 #endif
+#if OMNI_FOURPM
+    if (active(d, OMNI_PROTO_FOURPM)) {
+        omni_fourpm_rx_frame_t f;
+        if (omni_fourpm_rx_edge(&d->fourpm, c, e, &f) && f.crc_ok) {
+            credit(d, OMNI_PROTO_FOURPM);
+            if (!done && (!d->locked || d->protocol == OMNI_PROTO_FOURPM)) {
+                frame_checks(out, f.kind == OMNI_FOURPM_KIND_CMD ? OMNI_FRAME_FOURPM_CMD : OMNI_FRAME_FOURPM_TELEM,
+                             OMNI_PROTO_FOURPM, OMNI_CHECK_TIMING | OMNI_CHECK_CRC);
+                out->u.fourpm = f;
+                done = true;
+            }
+        }
+    }
+#endif
 #if OMNI_PULSE
     if (active(d, OMNI_PROTO_PWM) || active(d, OMNI_PROTO_ONESHOT125)) {
         omni_pulse_t pl;
@@ -427,19 +447,36 @@ bool omni_detect_quiet(omni_detect_t* d, const omni_clock_t* c, omni_frame_t* ou
 {
     out->kind = OMNI_FRAME_NONE;
 #if OMNI_DSHOT
-    omni_dshot_rx_frame_t f;
-    if ((active(d, OMNI_PROTO_DSHOT) || active(d, OMNI_PROTO_DSHOT_BIDIR)) && omni_dshot_rx_idle(&d->dshot, c, &f) &&
-        f.checksum_ok) {
-        const uint8_t p = f.inverted ? OMNI_PROTO_DSHOT_BIDIR : OMNI_PROTO_DSHOT;
-        credit(d, p);
-        if (!d->locked || d->protocol == p) {
-            d->dshot_rate = f.rate;
-            frame_checks(out, OMNI_FRAME_DSHOT, p, OMNI_CHECK_TIMING | OMNI_CHECK_SUM);
-            out->u.dshot = f;
-            return true;
+    {
+        omni_dshot_rx_frame_t f;
+        if ((active(d, OMNI_PROTO_DSHOT) || active(d, OMNI_PROTO_DSHOT_BIDIR)) &&
+            omni_dshot_rx_idle(&d->dshot, c, &f) && f.checksum_ok) {
+            const uint8_t p = f.inverted ? OMNI_PROTO_DSHOT_BIDIR : OMNI_PROTO_DSHOT;
+            credit(d, p);
+            if (!d->locked || d->protocol == p) {
+                d->dshot_rate = f.rate;
+                frame_checks(out, OMNI_FRAME_DSHOT, p, OMNI_CHECK_TIMING | OMNI_CHECK_SUM);
+                out->u.dshot = f;
+                return true;
+            }
         }
     }
-#else
+#endif
+#if OMNI_FOURPM
+    {
+        omni_fourpm_rx_frame_t f;
+        if (active(d, OMNI_PROTO_FOURPM) && omni_fourpm_rx_idle(&d->fourpm, c, &f) && f.crc_ok) {
+            credit(d, OMNI_PROTO_FOURPM);
+            if (!d->locked || d->protocol == OMNI_PROTO_FOURPM) {
+                frame_checks(out, f.kind == OMNI_FOURPM_KIND_CMD ? OMNI_FRAME_FOURPM_CMD : OMNI_FRAME_FOURPM_TELEM,
+                             OMNI_PROTO_FOURPM, OMNI_CHECK_TIMING | OMNI_CHECK_CRC);
+                out->u.fourpm = f;
+                return true;
+            }
+        }
+    }
+#endif
+#if !OMNI_DSHOT && !OMNI_FOURPM
     (void)d;
     (void)c;
 #endif

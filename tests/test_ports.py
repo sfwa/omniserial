@@ -625,5 +625,194 @@ class Events(unittest.TestCase):
         self.assertEqual(p.status()['rx_overruns'], 1)
 
 
+class FourpmPorts(unittest.TestCase):
+    def setUp(self):
+        omni.reset()
+
+    def test_actuator_tx_and_immediate_reply(self):
+        p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.FOURPM, dma=1)
+        self.assertEqual(p.result, omni.OK)
+        es = p.edges_state()
+        self.assertEqual((es['on'], es['idle_high'], es['sends']), (1, 1, 0))
+
+        self.assertEqual(p.L.t_fourpm(0, omni.FOURPM_MODE_DUTY, 1, 1, 2345, 1), omni.OK)
+        es = p.edges_state()
+        self.assertEqual((es['sends'], es['reply_edges']), (1, 18))
+        iv = p.intervals()
+        self.assertEqual(len(iv), 13)
+        # Intervals at 240 MHz match the independent reference encoder to within 1 tick.
+        ref_edges = omni.fourpm_edges(omni.fourpm_cmd(omni.FOURPM_MODE_DUTY, 2345, dir=1, seq=1), start_ns=0)
+        hz = 240000000
+        ref_ticks = [int(round(t * hz / 1e9)) for t, _ in ref_edges]
+        ref_iv = [ref_ticks[k + 1] - ref_ticks[k] for k in range(13)]
+        for a, b in zip(iv, ref_iv):
+            self.assertAlmostEqual(a, b, delta=1)
+
+        # Busy until tx_done().
+        self.assertEqual(p.L.t_fourpm(0, omni.FOURPM_MODE_DUTY, 0, 0, 100, 1), omni.E_BUSY)
+        p.tx_done()
+
+        # 18-edge telemetry reply with +11% ESC oscillator drift decodes on the very first poll.
+        telem = omni.fourpm_telem(0x2A5, aux_id=1, aux_val=62, fault=1)
+        for t, lv in omni.fourpm_edges(telem, start_ns=100000, scale=1, drift=1.11):
+            p.edge(int(round(t * hz / 1e9)), lv)
+        p.poll(2)
+        evs = p.events()
+        self.assertIn((omni.EV_LINK, 1), [(e[0], e[3]) for e in evs])
+        tele = [e for e in evs if e[0] == omni.EV_FOURPM_TELEM]
+        self.assertEqual(len(tele), 1)
+        self.assertEqual(tele[0][1], omni.FOURPM)
+        self.assertEqual(tele[0][3:8], (1, 1, 62, 0x2A5, 0x0A5 << 1))
+
+        # Missing reply does not break the next command; bad CRC reply is ignored.
+        self.assertEqual(p.L.t_fourpm(0, omni.FOURPM_MODE_STOP, 0, 0, 0, 3), omni.OK)
+        p.tx_done()
+        p.poll(4)
+        self.assertEqual([e for e in p.events() if e[0] == omni.EV_FOURPM_TELEM], [])
+
+        self.assertEqual(p.L.t_fourpm(0, omni.FOURPM_MODE_DUTY, 0, 1, 500, 5), omni.OK)
+        p.tx_done()
+        bad = bytearray(telem)
+        bad[3] ^= 0x04
+        for t, lv in omni.fourpm_edges(bytes(bad), start_ns=500000):
+            p.edge(int(round(t * hz / 1e9)), lv)
+        p.poll(6)
+        self.assertEqual([e for e in p.events() if e[0] == omni.EV_FOURPM_TELEM], [])
+
+        # Subsequent valid reply still decodes cleanly.
+        self.assertEqual(p.L.t_fourpm(0, omni.FOURPM_MODE_DUTY, 0, 0, 600, 7), omni.OK)
+        p.tx_done()
+        telem2 = omni.fourpm_telem(0xFFF, aux_id=6, aux_val=128, fault=0)
+        for t, lv in omni.fourpm_edges(telem2, start_ns=700000, drift=0.89):
+            p.edge(int(round(t * hz / 1e9)), lv)
+        p.poll(8)
+        tele = [e for e in p.events() if e[0] == omni.EV_FOURPM_TELEM]
+        self.assertEqual(len(tele), 1)
+        self.assertEqual(tele[0][3:8], (0, 6, 128, 0xFFF, 0))
+
+        # Stop releases the edge HAL.
+        p.L.t_stop(0)
+        self.assertEqual(p.edges_state()['on'], 0)
+
+    def test_actuator_scaled_and_validation(self):
+        p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.FOURPM, dma=1, fourpm_scale=4)
+        self.assertEqual(p.result, omni.OK)
+        self.assertEqual(p.L.t_fourpm(0, omni.FOURPM_MODE_BRAKE, 0, 1, 1024, 1), omni.OK)
+        iv = p.intervals()
+        self.assertEqual(len(iv), 13)
+        # Sync pulse at scale 4, 240 MHz: 128 * 4 * 240 / 49 = 2507.76 ticks.
+        self.assertAlmostEqual(iv[0], 2508, delta=1)
+        p.tx_done()
+        telem = omni.fourpm_telem(0x120, aux_id=2, aux_val=64, fault=0)
+        for t, lv in omni.fourpm_edges(telem, start_ns=100000, scale=4, drift=1.05):
+            p.edge(int(round(t * 240000000 / 1e9)), lv)
+        p.poll(2)
+        tele = [e for e in p.events() if e[0] == omni.EV_FOURPM_TELEM]
+        self.assertEqual(len(tele), 1)
+        self.assertEqual(tele[0][3:8], (0, 2, 64, 0x120, 0x120))
+
+        # Validation checks.
+        self.assertEqual(p.L.t_fourpm(0, 4, 0, 0, 0, 3), omni.E_RANGE)
+        self.assertEqual(p.L.t_fourpm(0, omni.FOURPM_MODE_DUTY, 0, 0, 4096, 3), omni.E_RANGE)
+        self.assertEqual(p.L.t_fourpm_telem(0, 0, 0, 0, 0xFFF), omni.E_STATE)      # actuator cannot send telem
+        self.assertEqual(Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.FOURPM).result, omni.E_UNSUPPORTED)
+        self.assertEqual(Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.FOURPM, dma=1, fourpm_scale=17).result,
+                         omni.E_ARGUMENT)
+        self.assertEqual(Port(role=omni.ROLE_RC_INPUT, protocol=omni.FOURPM).result, omni.E_UNSUPPORTED)
+
+    def test_source_cmd_and_telem(self):
+        p = Port(usart=0, role=omni.ROLE_SOURCE, protocol=omni.FOURPM, dma=1)
+        self.assertEqual(p.result, omni.OK)
+        p.poll(1)
+        self.assertEqual(p.timer_state()['capture_on'], 0)          # source output does not start input capture
+        self.assertEqual(p.L.t_fourpm(0, omni.FOURPM_MODE_DUTY, 0, 1, 777, 1), omni.OK)
+        self.assertEqual((p.edges_state()['sends'], p.edges_state()['reply_edges']), (1, 0))
+        self.assertEqual(len(p.intervals()), 13)
+        p.tx_done()
+
+        self.assertEqual(p.L.t_fourpm_telem(0, 1, 5, 0x83, 0x345), omni.OK)
+        self.assertEqual((p.edges_state()['sends'], p.edges_state()['reply_edges']), (2, 0))
+        iv = p.intervals()
+        self.assertEqual(len(iv), 17)
+        # Decode the intervals emitted by the source back through the codec.
+        ts = [100]
+        for d in iv:
+            ts.append((ts[-1] + d) & 0xFFFFFFFF)
+        lv = [k & 1 for k in range(18)]
+        raw = (omni.ctypes.c_uint8 * 4)()
+        self.assertEqual(
+            p.L.t_fourpm_decode_edges(omni.arr(omni.ctypes.c_uint32, ts), omni.arr(omni.ctypes.c_uint8, lv), None, 18,
+                                    240000000, 32, 1, raw, 4), omni.OK)
+        self.assertEqual(bytes(raw), omni.fourpm_telem(0x345, aux_id=5, aux_val=0x83, fault=1))
+        p.tx_done()
+        self.assertEqual(p.L.t_fourpm_telem(0, 0, 8, 0, 0xFFF), omni.E_RANGE)
+        self.assertEqual(p.L.t_fourpm_telem(0, 0, 0, 0, 0x1000), omni.E_RANGE)
+
+    def test_consumer_detects_fourpm(self):
+        p = Port(role=omni.ROLE_CONSUMER)
+        self.assertEqual(p.result, omni.OK)
+        line = Line(p)
+        edges = []
+        for k in range(40):
+            cmd = omni.fourpm_cmd(omni.FOURPM_MODE_DUTY, 1000 + k, dir=k & 1, seq=(k >> 1) & 1)
+            edges += omni.fourpm_edges(cmd, start_ns=k * 1000000 + 5000)
+        line.edges(edges)
+        evs = run_line(p, line, 45)
+        s = p.status()
+        self.assertEqual((s['protocol'], s['detection'], s['link']), (omni.FOURPM, omni.IDENTIFIED, omni.LINK_UP))
+        cmds = [e for e in evs if e[0] == omni.EV_FOURPM_CMD]
+        self.assertGreaterEqual(len(cmds), 30)
+        self.assertEqual(cmds[-1][3:7], (omni.FOURPM_MODE_DUTY, 39 & 1, (39 >> 1) & 1, 1039))
+
+    def test_observer_sniffs_bidirectional_traffic(self):
+        p = Port(role=omni.ROLE_OBSERVER)
+        self.assertEqual(p.result, omni.OK)
+        line = Line(p)
+        edges = []
+        for k in range(15):
+            cmd = omni.fourpm_cmd(omni.FOURPM_MODE_DUTY, 500 + k * 10, dir=0, seq=k & 1)
+            ec = omni.fourpm_edges(cmd, start_ns=k * 1000000 + 5000, drift=1.0)
+            tel = omni.fourpm_telem(0x200 + k, aux_id=k & 7, aux_val=40 + k, fault=k == 14)
+            et = omni.fourpm_edges(tel, start_ns=ec[-1][0] + 4500, drift=0.91)
+            edges += ec + et
+        line.edges(edges)
+        evs = run_line(p, line, 20)
+        s = p.status()
+        self.assertEqual((s['protocol'], s['detection'], s['link']), (omni.FOURPM, omni.IDENTIFIED, omni.LINK_UP))
+        cmds = [e for e in evs if e[0] == omni.EV_FOURPM_CMD]
+        tels = [e for e in evs if e[0] == omni.EV_FOURPM_TELEM]
+        self.assertGreaterEqual(len(cmds), 10)
+        self.assertGreaterEqual(len(tels), 10)
+        self.assertEqual(cmds[-1][3:7], (omni.FOURPM_MODE_DUTY, 0, 14 & 1, 640))
+        self.assertEqual(tels[-1][3:7], (1, 14 & 7, 54, 0x20E))
+        self.assertEqual(p.edges_state()['sends'], 0)
+
+    def test_fourpm_resource_sharing(self):
+        L = omni.lib()
+        culprit = omni.ctypes.c_uint32()
+        # Two 4PM actuators on TIM3 CH3 and CH4 share one free-running timebase, even at different scales.
+        Port(0, usart=0, timer=3, channel=3, dma=1, role=omni.ROLE_ACTUATOR, protocol=omni.FOURPM, fourpm_scale=1,
+             timer_pin=pin('B', 0, 2))
+        Port(1, usart=0, timer=3, channel=4, dma=2, role=omni.ROLE_ACTUATOR, protocol=omni.FOURPM, fourpm_scale=4,
+             timer_pin=pin('B', 1, 2))
+        self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.OK)
+        # Same DMA route conflicts.
+        Port(1, usart=0, timer=3, channel=4, dma=1, role=omni.ROLE_ACTUATOR, protocol=omni.FOURPM,
+             timer_pin=pin('B', 1, 2))
+        self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.E_CONFLICT)
+        # 4PM and DShot on the same timer conflict (different timer modes / ARR).
+        Port(1, usart=0, timer=3, channel=4, dma=2, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT, rate=600,
+             timer_pin=pin('B', 1, 2))
+        self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.E_CONFLICT)
+        # 4PM and PWM on the same timer conflict.
+        Port(1, usart=0, timer=3, channel=4, role=omni.ROLE_ACTUATOR, protocol=omni.PWM,
+             timer_pin=pin('B', 1, 2))
+        self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.E_CONFLICT)
+        # 4PM actuator and input capture on the same timer conflict.
+        Port(1, usart=0, timer=3, channel=4, role=omni.ROLE_CONSUMER, protocol=omni.FOURPM,
+             timer_pin=pin('B', 1, 2))
+        self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.E_CONFLICT)
+
+
 if __name__ == '__main__':
     unittest.main()

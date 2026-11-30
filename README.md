@@ -39,6 +39,7 @@ the F0/F3/F4 HAL have not run on hardware yet.
 | PPM-sum | up to `OMNI_PPM_MAX_CHANNELS` | | |
 | DShot150/300/600 | consumer side | yes | telemetry request bit |
 | Bidirectional DShot | eRPM and EDT replies (GCR) | yes (H7) | reply capture after each frame |
+| 4PM | command and telemetry frames | yes (H7) | deterministic 18-edge reply capture after each command |
 | SBUS, Fast SBUS | 16 + 2 channels, failsafe, frame lost | yes | |
 | CRSF (ELRS) | channels, link statistics, battery, GPS, attitude, others | channels and telemetry | |
 | FlySky iBUS | 14 or 18 channels | channels | sensor bus: answers discovery, type and value polls |
@@ -54,11 +55,11 @@ Endpoint roles).
 | Role | Detects | Transmits |
 | --- | --- | --- |
 | `OMNI_ROLE_RC_INPUT` | PWM, OneShot125, PPM, SBUS, CRSF, iBUS, DSM, SRXL2 | only as an SRXL2 device, with `OMNI_SRXL2_DEVICE` |
-| `OMNI_ROLE_ACTUATOR` | nothing: PWM, OneShot125 or DShot is configured | its configured output |
-| `OMNI_ROLE_CONSUMER` | as an RC input, and DShot | nothing it was not configured for |
+| `OMNI_ROLE_ACTUATOR` | nothing: PWM, OneShot125, DShot or 4PM is configured | its configured output |
+| `OMNI_ROLE_CONSUMER` | as an RC input, DShot and 4PM | nothing it was not configured for |
 | `OMNI_ROLE_SENSOR` | iBUS sensor bus, SRXL2 | answers polls once the bus is identified |
 | `OMNI_ROLE_OBSERVER` | everything built | never |
-| `OMNI_ROLE_SOURCE` | nothing: the protocol is configured | channels (SBUS, CRSF, iBUS, DSM), telemetry |
+| `OMNI_ROLE_SOURCE` | nothing: the protocol is configured | channels (SBUS, CRSF, iBUS, DSM), telemetry, 4PM |
 
 ESC telemetry is configured, never detected, on any role but an actuator.
 
@@ -68,7 +69,7 @@ port's protocol; a detected SRXL2 bus is joined only when a master polls this de
 ## Detection
 
 A port with no configured protocol listens first to edges, if it has a capture timer: pulse
-protocols and DShot identify there, and UART traffic shows its bit time and idle level, which
+protocols, DShot and 4PM identify there, and UART traffic shows its bit time and idle level, which
 names the baud rate and polarity to try next.  Without edges, or when they name nothing, it scans
 UART profiles (115200, SBUS, CRSF, 115200, Fast SBUS, 400000, 125000), dwelling
 `OMNI_DETECT_DWELL_MS` on each, longer where evidence is building.  A protocol is identified on
@@ -110,8 +111,9 @@ are sent from `omni_port_poll()`, so its period bounds their latency.
 
 `omni_ports_check()` checks a set of ports for shared resources (pins, USARTs, timer channels,
 timer time bases at different rates, DMA routes) before any is started.  Outputs:
-`omni_port_pulse()`, `omni_port_dshot()`, `omni_port_send_channels()`, `omni_port_send()`,
-`omni_port_srxl2_telemetry()`, `omni_port_ibus_sensors()`.
+`omni_port_pulse()`, `omni_port_dshot()`, `omni_port_fourpm()`, `omni_port_fourpm_telem()`,
+`omni_port_send_channels()`, `omni_port_send()`, `omni_port_srxl2_telemetry()`,
+`omni_port_ibus_sensors()`.
 
 ## DShot pulse widths
 
@@ -236,6 +238,7 @@ defines each function as a macro, a static inline function or an extern function
 | `omni_hal_capture_start(hw, min_hz, clock)` / `_stop` | timestamp both edges at `min_hz` or faster; edges to the port |
 | `omni_hal_pulse_start(hw, period_ns, active_low, clock)`, `omni_hal_pulse_set(hw, ticks)`, `_stop` | PWM output |
 | `omni_hal_waveform_start(hw, bit_ns, inverted, clock)`, `_send(hw, compare, n, then_capture)`, `_stop` | DShot: one compare value per bit, then optionally capture the reply |
+| `omni_hal_edges_start(hw, idle_high, clock)`, `_send(hw, intervals, n, reply_edges)`, `_stop` | 4PM: free-running Output Compare Toggle DMA edge trains and deterministic reply capture |
 | `omni_hal_onewire_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)`, `_settling` | half-duplex serial on one pin, the USART's TX pin or the timer pin (ESC bootloaders); optional, `OMNI_ESC_BOOT 0` without it |
 | `omni_hal_link_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)` | full-duplex serial on the USART's TX and RX pins, blocking (the ArduPilot bootloader); optional, `OMNI_AP_BOOT 0` without it |
 
@@ -248,7 +251,7 @@ there.  A HAL that cannot do something returns `OMNI_E_UNSUPPORTED` and the port
 
 `ports/stm32/omni_hal_stm32.c` with `-DOMNI_HAL_HEADER='"omni_hal_stm32.h"' -Iports/stm32`.
 
-|  | USART (RX, TX, half duplex, idle) | inversion | capture, PWM | DShot output (DMA) | one-wire | serial link |
+|  | USART (RX, TX, half duplex, idle) | inversion | capture, PWM | DShot / 4PM (DMA) | one-wire | serial link |
 | --- | --- | --- | --- | --- | --- | --- |
 | F0 | yes | yes | yes | not yet | no (no cycle counter) | no (no cycle counter) |
 | F3 | yes | yes | yes | not yet | USART (polled) or bit-banged | polled |
@@ -259,7 +262,7 @@ The project defines `OMNI_FAMILY` and the USART and timer kernel clocks
 (`OMNI_STM32_USART_HZ(bus)`, `OMNI_STM32_TIMER_HZ(bus)`), and for the one-wire and serial links the CPU clock
 (`OMNI_STM32_CPU_HZ`), enables the vectors it uses at the
 priorities it chooses, and calls `omni_stm32_uart_irq()`, `omni_stm32_timer_irq()` and
-`omni_stm32_dma_irq()` from them.  On H7 the DShot and ESC bootloader buffers must be in memory
+`omni_stm32_dma_irq()` from them.  On H7 the DShot, 4PM and bootloader DMA buffers must be in memory
 DMA1/DMA2 can reach (`OMNI_STM32_DMA_SECTION`); the data cache is cleaned before each transfer and
 invalidated before what a DMA received is read.
 
@@ -268,6 +271,12 @@ every edge's counter value into a buffer for a reply window of 30 us and 30 bits
 interrupt at its close hands them to the port.  Several ESCs answer at once, about 15 edges each in
 30 us; taken one interrupt per edge they overran on whichever timer's vector waited behind
 another's (a third of the replies lost on the Lucid's TIM3), and by DMA every reply arrives.
+
+4PM channels run on a free-running full-width timer (`PSC = 0`, `ARR = 0xFFFF` or `0xFFFFFFFF`),
+so multiple motors on one timer transmit and receive replies independently without pausing the
+counter.  TX uses `OCxM = Toggle` (`OCxPE = 0`) driven by DMA, holds active push-pull idle HIGH for
+at least 200 ns on the final edge, releases the pin to high-Z pull-up, and arms a deterministic
+18-edge Input Capture DMA transfer whose TC interrupt delivers the reply immediately.
 
 ## Boards
 
@@ -282,13 +291,12 @@ motors at zero throttle, linked at `0x08020000` to sit after µBL.
 ## Configuration
 
 `OMNI_CONFIG_HEADER` names a header included first by every file.  Protocols can be left out
-(`OMNI_PULSE`, `OMNI_DSHOT`, `OMNI_SBUS`, `OMNI_CRSF`, `OMNI_IBUS`, `OMNI_DSM`, `OMNI_SRXL2`,
-`OMNI_ESC_TELEM`), as can the ESC bootloader link (`OMNI_ESC_BOOT`), the ArduPilot bootloader
-protocol (`OMNI_AP_BOOT`), the detector (`OMNI_DETECT`)
-and the port layer (`OMNI_PORTS`, leaving the codecs alone).  Sizes: `OMNI_MAX_CHANNELS` (32),
-`OMNI_RX_RING` (128 bytes), `OMNI_EDGE_RING` (64 edges), `OMNI_EVENT_QUEUE` (8), `OMNI_TX_BUFFER`
-(80), `OMNI_ESC_BOOT_CHUNK` (64 bytes per bootloader read); timing:
-`OMNI_DETECT_DWELL_MS` (60), `OMNI_LINK_TIMEOUT_MS` (200).
+(`OMNI_PULSE`, `OMNI_DSHOT`, `OMNI_FOURPM`, `OMNI_SBUS`, `OMNI_CRSF`, `OMNI_IBUS`, `OMNI_DSM`,
+`OMNI_SRXL2`, `OMNI_ESC_TELEM`), as can the ESC bootloader link (`OMNI_ESC_BOOT`), the ArduPilot
+bootloader protocol (`OMNI_AP_BOOT`), the detector (`OMNI_DETECT`) and the port layer (`OMNI_PORTS`,
+leaving the codecs alone).  Sizes: `OMNI_MAX_CHANNELS` (32), `OMNI_RX_RING` (128 bytes),
+`OMNI_EDGE_RING` (64 edges), `OMNI_EVENT_QUEUE` (8), `OMNI_TX_BUFFER` (80), `OMNI_ESC_BOOT_CHUNK`
+(64 bytes per bootloader read); timing: `OMNI_DETECT_DWELL_MS` (60), `OMNI_LINK_TIMEOUT_MS` (200).
 
 ## Building and testing
 
@@ -318,8 +326,8 @@ the HAL; 2.8 KB of RAM per port with the default rings.
 - Only DShot and the ESC bootloader link have run on hardware (H7).
 - The ESC bootloader's write and erase, and the USART and DMA link, have not run on hardware yet;
   reading has, bit-banged.  Nor has the ArduPilot bootloader protocol or the serial link under it.
-- DShot output by DMA is H7 only; F0, F3 and F4 report `OMNI_E_UNSUPPORTED`.  TIM4_CH4 has no
-  capture/compare DMA request, so it cannot carry DShot.
+- DShot and 4PM output by DMA are H7 only; F0, F3 and F4 report `OMNI_E_UNSUPPORTED`.  TIM4_CH4
+  has no capture/compare DMA request, so it cannot carry DShot or 4PM.
 - The ESC side of bidirectional DShot (sending eRPM replies) is not wired to the HAL.
 - F4's USART cannot invert: SBUS needs the board's inverter (`OMNI_HW_INVERTED`).
 - Replies to bus masters are sent from `omni_port_poll()`, not from the interrupt.

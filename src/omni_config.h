@@ -40,6 +40,9 @@
 #ifndef OMNI_ESC_TELEM
 #define OMNI_ESC_TELEM 1
 #endif
+#ifndef OMNI_FOURPM
+#define OMNI_FOURPM 1                  /* 4PM */
+#endif
 
 /* The BLHeli bootloader link to ESCs (src/esc_boot.c): its codec, and with OMNI_PORTS its sessions,
  * which need the HAL's one-wire operations (src/omni_hal.h). */

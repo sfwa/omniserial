@@ -12,7 +12,7 @@ static omni_port_hw_t hws[PORTS];
 
 size_t t_sizeof_port(void) { return sizeof(omni_port_t); }
 
-int t_init(int i, const uint32_t hw[8], const uint32_t cfg[14], uint32_t now)
+int t_init(int i, const uint32_t hw[8], const uint32_t cfg[15], uint32_t now)
 {
     omni_port_hw_t* h = &hws[i];
     memset(h, 0, sizeof *h);
@@ -40,6 +40,7 @@ int t_init(int i, const uint32_t hw[8], const uint32_t cfg[14], uint32_t now)
         c.dshot_zero = (uint16_t)cfg[12];
         c.dshot_one = (uint16_t)cfg[13];
     }
+    c.fourpm_scale = (uint8_t)cfg[14];
     return omni_port_init(&ports[i], h, &c, now);
 }
 
@@ -135,6 +136,19 @@ int t_event(int i, int32_t out[9])
     case OMNI_EV_OVERRUN:
         v[0] = (int32_t)e.u.lost;
         break;
+    case OMNI_EV_FOURPM_CMD:
+        v[0] = e.u.fourpm_cmd.mode;
+        v[1] = e.u.fourpm_cmd.dir;
+        v[2] = e.u.fourpm_cmd.seq;
+        v[3] = e.u.fourpm_cmd.value;
+        break;
+    case OMNI_EV_FOURPM_TELEM:
+        v[0] = e.u.fourpm_telem.fault;
+        v[1] = e.u.fourpm_telem.aux_id;
+        v[2] = e.u.fourpm_telem.aux_val;
+        v[3] = e.u.fourpm_telem.period_code;
+        v[4] = e.u.fourpm_telem.period_us;
+        break;
     default:
         break;
     }
@@ -177,6 +191,16 @@ uint32_t t_channels(int i, uint16_t values[32], uint32_t meta[6])
 uint32_t t_age(int i, uint8_t slot, uint32_t now) { return omni_port_channel_age(&ports[i], slot, now); }
 int t_pulse(int i, uint32_t ns) { return omni_port_pulse(&ports[i], ns); }
 int t_dshot(int i, uint16_t value, int telemetry, uint32_t now) { return omni_port_dshot(&ports[i], value, telemetry != 0, now); }
+int t_fourpm(int i, uint8_t mode, uint8_t dir, uint8_t seq, uint16_t value, uint32_t now)
+{
+    const omni_fourpm_cmd_t cmd = {mode, dir, seq, value};
+    return omni_port_fourpm(&ports[i], &cmd, now);
+}
+int t_fourpm_telem(int i, uint8_t fault, uint8_t aux_id, uint8_t aux_val, uint16_t period_code)
+{
+    const omni_fourpm_telem_t telem = {fault, aux_id, aux_val, period_code, 0};
+    return omni_port_fourpm_telem(&ports[i], &telem);
+}
 int t_send_channels(int i, const uint16_t* v, uint8_t n, uint8_t flags) { return omni_port_send_channels(&ports[i], v, n, flags); }
 int t_send(int i, const uint8_t* d, uint16_t n) { return omni_port_send(&ports[i], d, n); }
 void t_srxl2_telemetry(int i, const uint8_t d[16]) { omni_port_srxl2_telemetry(&ports[i], d); }
@@ -271,6 +295,123 @@ int t_dshot_rx(const uint32_t* ticks, const uint8_t* levels, int n, uint32_t hz,
             out[4 * frames + 3] = f.checksum_ok;
             frames++;
         }
+    }
+    return frames;
+}
+
+void t_fourpm_pack_cmd(uint8_t mode, uint8_t dir, uint8_t seq, uint16_t value, uint8_t out[3])
+{
+    const omni_fourpm_cmd_t cmd = {mode, dir, seq, value};
+    omni_fourpm_pack_cmd(&cmd, out);
+}
+
+int t_fourpm_unpack_cmd(const uint8_t frame[3], uint32_t out[4])
+{
+    omni_fourpm_cmd_t cmd;
+    const int r = omni_fourpm_unpack_cmd(frame, &cmd);
+    out[0] = cmd.mode;
+    out[1] = cmd.dir;
+    out[2] = cmd.seq;
+    out[3] = cmd.value;
+    return r;
+}
+
+void t_fourpm_pack_telem(uint8_t fault, uint8_t aux_id, uint8_t aux_val, uint16_t period_code, uint8_t out[4])
+{
+    const omni_fourpm_telem_t telem = {fault, aux_id, aux_val, period_code, 0};
+    omni_fourpm_pack_telem(&telem, out);
+}
+
+int t_fourpm_unpack_telem(const uint8_t frame[4], uint32_t out[5])
+{
+    omni_fourpm_telem_t telem;
+    const int r = omni_fourpm_unpack_telem(frame, &telem);
+    out[0] = telem.fault;
+    out[1] = telem.aux_id;
+    out[2] = telem.aux_val;
+    out[3] = telem.period_code;
+    out[4] = telem.period_us;
+    return r;
+}
+
+int t_fourpm_timing(uint32_t hz, uint8_t scale, uint32_t out[7])
+{
+    omni_fourpm_timing_t t;
+    const int r = omni_fourpm_timing(hz, scale, &t);
+    if (r == OMNI_OK) {
+        out[0] = t.sync;
+        out[1] = t.bin[0];
+        out[2] = t.bin[1];
+        out[3] = t.bin[2];
+        out[4] = t.bin[3];
+        out[5] = t.sync_min;
+        out[6] = t.sync_max;
+    }
+    return r;
+}
+
+int t_fourpm_encode_intervals(uint32_t hz, uint8_t scale, const uint8_t* frame, uint8_t n_bytes, uint32_t* out)
+{
+    omni_fourpm_timing_t t;
+    const int r = omni_fourpm_timing(hz, scale, &t);
+    if (r != OMNI_OK) return r;
+    return omni_fourpm_encode_intervals(&t, frame, n_bytes, out);
+}
+
+int t_fourpm_decode_edges(const uint32_t* ticks, const uint8_t* levels, const uint8_t* flags, int n, uint32_t hz,
+                        uint8_t bits, uint8_t scale, uint8_t* frame_out, uint8_t expected_bytes)
+{
+    omni_edge_t e[32];
+    const omni_clock_t c = {hz, 1, bits};
+    for (int k = 0; k < n && k < 32; k++) {
+        e[k].ticks = ticks[k];
+        e[k].level = levels[k];
+        e[k].flags = flags ? flags[k] : 0U;
+    }
+    omni_fourpm_timing_t t;
+    const omni_fourpm_timing_t* tp = 0;
+    if (scale != 0U) {
+        const int r = omni_fourpm_timing(hz, scale, &t);
+        if (r != OMNI_OK) return r;
+        tp = &t;
+    }
+    return omni_fourpm_decode_edges(e, (unsigned)n, &c, tp, frame_out, expected_bytes);
+}
+
+/* Edges into a bare 4PM streaming receiver: out is 7 words per frame
+ * (kind, scale, crc_ok, raw[0..3]); diag is frames, framing_errors, checksum_errors, discontinuities. */
+int t_fourpm_rx(const uint32_t* ticks, const uint8_t* levels, const uint8_t* flags, int n, uint32_t hz, uint8_t bits,
+              uint8_t scale, uint32_t* out, int max, uint32_t diag[4])
+{
+    omni_fourpm_rx_t r;
+    const omni_clock_t c = {hz, 1, bits};
+    omni_fourpm_rx_reset(&r, scale);
+    int frames = 0;
+    for (int k = 0; k <= n && frames < max; k++) {
+        omni_fourpm_rx_frame_t f;
+        bool got;
+        if (k < n) {
+            const omni_edge_t e = {ticks[k], levels[k], flags ? flags[k] : 0U};
+            got = omni_fourpm_rx_edge(&r, &c, &e, &f);
+        } else {
+            got = omni_fourpm_rx_idle(&r, &c, &f);
+        }
+        if (got) {
+            out[7 * frames + 0] = f.kind;
+            out[7 * frames + 1] = f.scale;
+            out[7 * frames + 2] = f.crc_ok;
+            out[7 * frames + 3] = f.raw[0];
+            out[7 * frames + 4] = f.raw[1];
+            out[7 * frames + 5] = f.raw[2];
+            out[7 * frames + 6] = f.raw[3];
+            frames++;
+        }
+    }
+    if (diag) {
+        diag[0] = r.diag.frames;
+        diag[1] = r.diag.framing_errors;
+        diag[2] = r.diag.checksum_errors;
+        diag[3] = r.diag.discontinuities;
     }
     return frames;
 }

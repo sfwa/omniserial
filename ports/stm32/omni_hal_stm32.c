@@ -261,10 +261,37 @@ void omni_stm32_uart_irq(uint8_t usart)
     }
 }
 
+/* ---- Interrupt masking --------------------------------------------------------------------- */
+
+#if OMNI_FAMILY == OMNI_FAMILY_H7 || (OMNI_ESC_BOOT && OMNI_FAMILY != OMNI_FAMILY_F0 && defined(OMNI_STM32_CPU_HZ))
+static uint32_t irq_off(void)
+{
+    uint32_t primask;
+    __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask)::"memory");
+    return primask;
+}
+
+static void irq_restore(uint32_t primask)
+{
+    if (!(primask & 1U)) __asm__ volatile("cpsie i" ::: "memory");
+}
+#endif
+
 /* ---- Timers -------------------------------------------------------------------------------- */
 
-enum { T_OFF = 0, T_CAPTURE = 1, T_PWM = 2, T_WAVEFORM = 3 };
-enum { C_OFF = 0, C_CAPTURE = 1, C_PWM = 2, C_IDLE = 3, C_SENDING = 4, C_ENDING = 5, C_REPLY = 6 };
+enum { T_OFF = 0, T_CAPTURE = 1, T_PWM = 2, T_WAVEFORM = 3, T_EDGES = 4 };
+enum {
+    C_OFF = 0,
+    C_CAPTURE = 1,
+    C_PWM = 2,
+    C_IDLE = 3,
+    C_SENDING = 4,
+    C_ENDING = 5,
+    C_REPLY = 6,
+    C_EDGE_SEND = 7,
+    C_EDGE_END = 8,
+    C_EDGE_REPLY = 9,
+};
 
 typedef struct {
     omni_port_t* port;
@@ -272,8 +299,10 @@ typedef struct {
     uint8_t state;             /* C_* */
     uint8_t level;             /* line level after the last captured edge */
     uint8_t then_capture;
-    uint8_t route;             /* DMA route, waveforms */
-    uint8_t inverted;
+    uint8_t route;             /* DMA route, waveforms and 4PM edges */
+    uint8_t inverted;          /* idle high (bidir DShot, 4PM) */
+    uint8_t reply_edges;       /* expected DMA reply edges (4PM) */
+    uint32_t last_ts;          /* compare timestamp of the final TX edge (4PM) */
 } channel_t;
 
 typedef struct {
@@ -283,6 +312,8 @@ typedef struct {
     uint8_t replying;          /* in bidirectional-reply capture (H7) */
     uint8_t window_open;       /* replies still being captured, until the window's update */
     uint32_t window;           /* the reply window, in counts from the frame's end */
+    uint32_t hold_ticks;       /* 200 ns active idle hold after final TX edge (4PM) */
+    uint32_t lead_ticks;       /* lead-in from CNT to first TX edge (4PM) */
     uint32_t base;
     uint32_t psc, arr;         /* the mode's timebase */
     uint32_t span;             /* counts per counter wrap, for the overflow extension */
@@ -454,8 +485,9 @@ void omni_hal_pulse_stop(const omni_port_hw_t* hw)
 
 #if OMNI_FAMILY == OMNI_FAMILY_H7
 
-static uint32_t dma_buf[MAX_ROUTE][20] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
-/* Reply edges, captured by DMA: a reply is 21 bits, so at most 22 transitions. */
+/* 24 words = 96 bytes = 3 Cortex-M7 cache lines per route (no false sharing across streams). */
+static uint32_t dma_buf[MAX_ROUTE][24] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
+/* Reply edges, captured by DMA: DShot reply <= 22 edges, 4PM reply = 18 edges. */
 #define REPLY_EDGES 32U
 static uint32_t reply_buf[MAX_ROUTE][REPLY_EDGES] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
 static uint8_t route_timer[MAX_ROUTE], route_channel[MAX_ROUTE];
@@ -588,19 +620,279 @@ void omni_hal_waveform_stop(const omni_port_hw_t* hw)
     timer_release(hw);
 }
 
+/* ---- Edge trains (4PM) by DMA: H7 -------------------------------------------------------- */
+
+static uint32_t edge_mask(const tim_state_t* t)
+{
+    return t->wide ? 0xFFFFFFFFU : 0xFFFFU;
+}
+
+static uint32_t edge_half(const tim_state_t* t)
+{
+    return t->wide ? 0x80000000U : 0x8000U;
+}
+
+static uint32_t edge_elapsed(const tim_state_t* t, uint32_t ref)
+{
+    return (R(t->base, TIM_CNT) - ref) & edge_mask(t);
+}
+
+/* Stop an active 4PM RX DMA capture on channel n (caller holds IRQs masked).  Returns the
+ * number of edges transferred and sets *lost_out if hardware overcapture occurred. */
+static uint32_t edge_reply_stop_locked(tim_state_t* t, uint8_t n, uint8_t* lost_out)
+{
+    channel_t* c = &t->ch[n - 1U];
+    const uint8_t route = c->route;
+    const uint32_t d = dma_base(route), s = dma_stream(route);
+    R(t->base, TIM_DIER) &= ~(TIM_DIER_CC1DE << (n - 1U));
+    R(t->base, TIM_CCER) &= ~(0xFU << ccer_shift(n));
+    R(d, DMA_SCR(s)) = 0;
+    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
+    }
+    const uint32_t rem = R(d, DMA_SNDTR(s));
+    dma_clear(route);
+    *lost_out = (R(t->base, TIM_SR) & (TIM_SR_CC1OF << (n - 1U))) ? OMNI_EDGE_DISCONTINUITY : 0U;
+    R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (n - 1U));
+    *ccmr(t->base, n) &= ~(0xFFU << ccmr_shift(n));
+    c->state = C_IDLE;
+    return rem <= c->reply_edges ? (uint32_t)c->reply_edges - rem : 0U;
+}
+
+static void edge_reply_deliver(channel_t* c, uint32_t got, uint8_t lost)
+{
+    const uint32_t* buf = reply_buf[c->route];
+    if (SCB_CCR & SCB_CCR_DC) {
+        for (uintptr_t a = (uintptr_t)buf; a < (uintptr_t)(buf + got); a += 32U) SCB_DCIMVAC = (uint32_t)a;
+        __asm__ volatile("dsb" ::: "memory");
+    }
+    for (uint32_t k = 0; k < got; k++) {
+        c->level ^= 1U;
+        omni_port_rx_edge(c->port, buf[k], c->level, k + 1U == got ? lost : 0U);
+    }
+}
+
+/* Final TX edge has occurred (caller holds IRQs masked with primask).  Hold active push-pull idle
+ * drive for >= 200 ns, release the pin, arm deterministic DMA RX if requested, unmask IRQs, and
+ * notify the port. */
+static void edge_tx_finished_locked(tim_state_t* t, uint8_t n, uint32_t primask)
+{
+    channel_t* c = &t->ch[n - 1U];
+    while (edge_elapsed(t, c->last_ts) < t->hold_ticks) {
+    }
+    R(t->base, TIM_DIER) &= ~(TIM_DIER_CC1IE << (n - 1U));
+    R(t->base, TIM_CCER) &= ~(0xFU << ccer_shift(n));
+    R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (n - 1U));
+    if (c->reply_edges != 0U) {
+        const uint8_t route = c->route;
+        const uint32_t d = dma_base(route), s = dma_stream(route);
+        /* Input capture on TIx, 2-sample filter at f_tim, both edges, deterministic NDTR. */
+        *ccmr(t->base, n) = (*ccmr(t->base, n) & ~(0xFFU << ccmr_shift(n))) |
+                            ((TIM_CCMR1_CC1S_0 | (1U << TIM_CCMR1_IC1F_POS)) << ccmr_shift(n));
+        R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (n - 1U));
+        c->level = pin_read(c->pin);
+        R(d, DMA_SCR(s)) = 0;
+        while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
+        }
+        dma_clear(route);
+        REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = DMAMUX_TIM_CH(route_timer[route], n);
+        R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (n - 1U);
+        R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)reply_buf[route];
+        R(d, DMA_SNDTR(s)) = c->reply_edges;
+        R(d, DMA_SCR(s)) = DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH |
+                           DMA_SCR_TCIE | DMA_SCR_TEIE | DMA_SCR_EN;
+        R(t->base, TIM_DIER) |= TIM_DIER_CC1DE << (n - 1U);
+        R(t->base, TIM_CCER) |= (TIM_CCER_CC1E | TIM_CCER_CC1P | TIM_CCER_CC1NP) << ccer_shift(n);
+        c->state = C_EDGE_REPLY;
+    } else {
+        *ccmr(t->base, n) &= ~(0xFFU << ccmr_shift(n));
+        c->state = C_IDLE;
+    }
+    omni_port_t* port = c->port;
+    irq_restore(primask);
+    omni_port_tx_done(port);
+}
+
+int omni_hal_edges_start(const omni_port_hw_t* hw, bool idle_high, omni_clock_t* clock)
+{
+    unit_t u;
+    if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U || !timer_unit(hw->timer, &u) ||
+        hw->dma == 0U || hw->dma >= MAX_ROUTE || hw->timer_pin == OMNI_NO_PIN)
+        return OMNI_E_UNSUPPORTED;
+    if (DMAMUX_TIM_CH(hw->timer, hw->channel) == 0U) return OMNI_E_UNSUPPORTED;
+    tim_state_t* t;
+    const int r = timer_claim(hw, T_EDGES, 0U, u.wide ? 0xFFFFFFFFU : 0xFFFFU, &t);
+    if (r != OMNI_OK) return r;
+    const uint32_t clk = OMNI_STM32_TIMER_HZ(u.bus);
+    uint32_t hold = (uint32_t)(((uint64_t)clk * 250U + 999999999U) / 1000000000U);
+    if (hold == 0U) hold = 1U;
+    uint32_t lead = (uint32_t)(((uint64_t)clk * 3000U + 999999999U) / 1000000000U);
+    if (lead < 128U) lead = 128U;
+    t->hold_ticks = hold;
+    t->lead_ticks = lead;
+    RCC_AHB1ENR |= RCC_AHB1ENR_DMA1EN | RCC_AHB1ENR_DMA2EN;
+    (void)RCC_AHB1ENR;
+    channel_t* c = &t->ch[hw->channel - 1U];
+    c->route = hw->dma;
+    c->inverted = idle_high ? 1U : 0U;
+    c->reply_edges = 0;
+    c->last_ts = 0;
+    route_timer[hw->dma] = hw->timer;
+    route_channel[hw->dma] = hw->channel;
+    c->state = C_IDLE;
+    /* CCxE stays off while idle so the pin sits high-Z with the internal pull holding idle_high. */
+    pin_af(hw->timer_pin, false, idle_high ? PULL_UP : PULL_DOWN);
+    fill_clock(t, hw->timer, clock);
+    clock->bits = u.wide ? 32U : 16U;
+    return OMNI_OK;
+}
+
+int omni_hal_edges_send(const omni_port_hw_t* hw, const uint32_t* intervals, uint8_t n, uint8_t reply_edges)
+{
+    if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U || !intervals || n == 0U || n > 24U ||
+        reply_edges > REPLY_EDGES)
+        return OMNI_E_ARGUMENT;
+    tim_state_t* t = &timers[hw->timer];
+    const uint8_t ch = hw->channel;
+    channel_t* c = &t->ch[ch - 1U];
+    if (t->mode != T_EDGES || c->state == C_OFF) return OMNI_E_STATE;
+    const uint32_t mask = edge_mask(t), half = edge_half(t);
+    for (uint8_t i = 0; i < n; i++) {
+        if (intervals[i] == 0U || intervals[i] >= half) return OMNI_E_RANGE;
+    }
+    uint32_t got = 0;
+    uint8_t lost = 0, expect = 0;
+    uint32_t primask = irq_off();
+    if (c->state == C_EDGE_SEND || c->state == C_EDGE_END) {
+        irq_restore(primask);
+        return OMNI_E_BUSY;
+    }
+    if (c->state == C_EDGE_REPLY) {
+        expect = c->reply_edges;
+        got = edge_reply_stop_locked(t, ch, &lost);
+    }
+    irq_restore(primask);
+    if (got != 0U && got == expect) edge_reply_deliver(c, got, lost);
+
+    const uint8_t route = c->route;
+    const uint32_t d = dma_base(route), s = dma_stream(route);
+    uint32_t* buf = dma_buf[route];
+    R(d, DMA_SCR(s)) = 0;
+    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
+    }
+
+    primask = irq_off();
+    uint32_t ts = (R(t->base, TIM_CNT) + t->lead_ticks) & mask;
+    const uint32_t ts0 = ts;
+    for (uint8_t i = 0; i < n; i++) {
+        ts = (ts + intervals[i]) & mask;
+        buf[i] = ts;
+    }
+    c->last_ts = ts;
+    if (SCB_CCR & SCB_CCR_DC) {
+        for (uintptr_t a = (uintptr_t)buf; a < (uintptr_t)(buf + n); a += 32U) SCB_DCCMVAC = (uint32_t)a;
+        __asm__ volatile("dsb" ::: "memory");
+    }
+    /* Force OCxREF to the idle level before enabling CCxE and Toggle mode: clears any stale
+     * OCxREF left by input-capture ICxF aliasing (IC1F = 1 aliases OC1M = 001) and enters active
+     * push-pull drive without a glitch.  OCxPE = 0 so DMA CCR writes take effect immediately. */
+    const uint32_t force = c->inverted ? TIM_CCMR1_OC1M_FORCE_ACTIVE : TIM_CCMR1_OC1M_FORCE_INACTIVE;
+    R(t->base, TIM_DIER) &= ~((TIM_DIER_CC1IE | TIM_DIER_CC1DE) << (ch - 1U));
+    R(t->base, TIM_CCER) &= ~(0xFU << ccer_shift(ch));
+    *ccmr(t->base, ch) = (*ccmr(t->base, ch) & ~(0xFFU << ccmr_shift(ch))) | (force << ccmr_shift(ch));
+    R(t->base, TIM_CCER) |= TIM_CCER_CC1E << ccer_shift(ch);
+    R(t->base, TIM_CCR1 + 4U * (ch - 1U)) = ts0;
+    R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (ch - 1U));
+    *ccmr(t->base, ch) = (*ccmr(t->base, ch) & ~(0xFFU << ccmr_shift(ch))) |
+                         (TIM_CCMR1_OC1M_TOGGLE << ccmr_shift(ch));
+    dma_clear(route);
+    REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = DMAMUX_TIM_CH(hw->timer, ch);
+    R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (ch - 1U);
+    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)buf;
+    R(d, DMA_SNDTR(s)) = n;
+    c->reply_edges = reply_edges;
+    c->state = C_EDGE_SEND;
+    R(d, DMA_SCR(s)) = DMA_SCR_DIR_M2P | DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH |
+                       DMA_SCR_TCIE | DMA_SCR_TEIE | DMA_SCR_EN;
+    R(t->base, TIM_DIER) |= TIM_DIER_CC1DE << (ch - 1U);
+    irq_restore(primask);
+    return OMNI_OK;
+}
+
+void omni_hal_edges_stop(const omni_port_hw_t* hw)
+{
+    if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U) return;
+    const uint32_t primask = irq_off();
+    const channel_t* c = &timers[hw->timer].ch[hw->channel - 1U];
+    if (c->route != 0U) {
+        const uint32_t d = dma_base(c->route), s = dma_stream(c->route);
+        R(d, DMA_SCR(s)) = 0;
+        while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
+        }
+        dma_clear(c->route);
+    }
+    timer_release(hw);
+    irq_restore(primask);
+}
+
 void omni_stm32_dma_irq(uint8_t route)
 {
     if (route == 0U || route >= MAX_ROUTE) return;
+    const uint32_t d = dma_base(route), s = dma_stream(route);
+    const uint32_t flags = (R(d, s < 4U ? DMA_LISR : DMA_HISR) >> DMA_FLAGS_SHIFT(s)) & DMA_ALL_FLAGS;
     dma_clear(route);
     tim_state_t* t = &timers[route_timer[route]];
     const uint8_t n = route_channel[route];
+    if (n < 1U || n > 4U) return;
     channel_t* c = &t->ch[n - 1U];
-    if (c->state != C_SENDING) return;
-    /* The last value (0: idle) is loaded; the last bit ends at the next update. */
-    R(t->base, TIM_DIER) &= ~(TIM_DIER_CC1DE << (n - 1U));
-    c->state = C_ENDING;
-    R(t->base, TIM_SR) = ~TIM_SR_UIF;
-    R(t->base, TIM_DIER) |= TIM_DIER_UIE;
+    if (c->state == C_SENDING) {
+        /* The last value (0: idle) is loaded; the last bit ends at the next update. */
+        R(t->base, TIM_DIER) &= ~(TIM_DIER_CC1DE << (n - 1U));
+        c->state = C_ENDING;
+        R(t->base, TIM_SR) = ~TIM_SR_UIF;
+        R(t->base, TIM_DIER) |= TIM_DIER_UIE;
+        return;
+    }
+    if (c->state == C_EDGE_SEND) {
+        const uint32_t primask = irq_off();
+        if (c->state != C_EDGE_SEND) {
+            irq_restore(primask);
+            return;
+        }
+        R(t->base, TIM_DIER) &= ~(TIM_DIER_CC1DE << (n - 1U));
+        R(d, DMA_SCR(s)) = 0;
+        if (flags & DMA_TEIF) {
+            R(t->base, TIM_CCER) &= ~(0xFU << ccer_shift(n));
+            *ccmr(t->base, n) &= ~(0xFFU << ccmr_shift(n));
+            c->state = C_IDLE;
+            omni_port_t* port = c->port;
+            irq_restore(primask);
+            omni_port_tx_done(port);
+            return;
+        }
+        R(t->base, TIM_SR) = ~(TIM_SR_CC1IF << (n - 1U));
+        c->state = C_EDGE_END;
+        R(t->base, TIM_DIER) |= TIM_DIER_CC1IE << (n - 1U);
+        /* If higher-priority IRQs delayed DMA TC past the final edge, finish directly instead of
+         * waiting a full counter wrap for CCnIF. */
+        if (edge_elapsed(t, c->last_ts) < edge_half(t)) {
+            edge_tx_finished_locked(t, n, primask);
+            return;
+        }
+        irq_restore(primask);
+        return;
+    }
+    if (c->state == C_EDGE_REPLY) {
+        const uint32_t primask = irq_off();
+        if (c->state != C_EDGE_REPLY) {
+            irq_restore(primask);
+            return;
+        }
+        const uint8_t expect = c->reply_edges;
+        uint8_t lost = 0;
+        const uint32_t got = edge_reply_stop_locked(t, n, &lost);
+        irq_restore(primask);
+        if (!(flags & DMA_TEIF) && got != 0U && got == expect) edge_reply_deliver(c, got, lost);
+    }
 }
 
 /* Capture channel n's reply by DMA into reply_buf: every edge's counter value, no interrupt per
@@ -721,6 +1013,28 @@ void omni_hal_waveform_stop(const omni_port_hw_t* hw)
     (void)hw;
 }
 
+int omni_hal_edges_start(const omni_port_hw_t* hw, bool idle_high, omni_clock_t* clock)
+{
+    (void)hw;
+    (void)idle_high;
+    (void)clock;
+    return OMNI_E_UNSUPPORTED;
+}
+
+int omni_hal_edges_send(const omni_port_hw_t* hw, const uint32_t* intervals, uint8_t n, uint8_t reply_edges)
+{
+    (void)hw;
+    (void)intervals;
+    (void)n;
+    (void)reply_edges;
+    return OMNI_E_UNSUPPORTED;
+}
+
+void omni_hal_edges_stop(const omni_port_hw_t* hw)
+{
+    (void)hw;
+}
+
 void omni_stm32_dma_irq(uint8_t route)
 {
     (void)route;
@@ -745,6 +1059,21 @@ void omni_stm32_timer_irq(uint8_t timer)
     if (t->mode == T_OFF) return;
     const uint32_t b = t->base;
     const uint32_t sr = R(b, TIM_SR);
+#if OMNI_FAMILY == OMNI_FAMILY_H7
+    if (t->mode == T_EDGES) {
+        for (uint8_t n = 1; n <= 4U; n++) {
+            channel_t* c = &t->ch[n - 1U];
+            if (c->state != C_EDGE_END || !(sr & (TIM_SR_CC1IF << (n - 1U)))) continue;
+            const uint32_t primask = irq_off();
+            if (c->state == C_EDGE_END) {
+                edge_tx_finished_locked(t, n, primask);
+            } else {
+                irq_restore(primask);
+            }
+        }
+        return;
+    }
+#endif
     const uint32_t dier = R(b, TIM_DIER);
     const bool wrapped = (sr & TIM_SR_UIF) && (dier & TIM_DIER_UIE);
     for (uint8_t n = 1; n <= 4U; n++) {
@@ -889,18 +1218,6 @@ static void cycles_on(void)
 }
 
 #if OMNI_ESC_BOOT
-static uint32_t irq_off(void)
-{
-    uint32_t primask;
-    __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask)::"memory");
-    return primask;
-}
-
-static void irq_restore(uint32_t primask)
-{
-    if (!(primask & 1U)) __asm__ volatile("cpsie i" ::: "memory");
-}
-
 static void pin_input(uint16_t pin, uint32_t pull)
 {
     const uint32_t g = port_of(pin);

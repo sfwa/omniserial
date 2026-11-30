@@ -84,6 +84,23 @@
  *
  * void omni_hal_waveform_stop(const omni_port_hw_t* hw);
  *
+ * int omni_hal_edges_start(const omni_port_hw_t* hw, bool idle_high, omni_clock_t* clock);
+ *     Claim hw->timer as a free-running full-width counter (PSC = 0) and configure hw->timer_pin
+ *     as high-Z with a pull holding idle_high.  Channels on the same timer run independently
+ *     without changing ARR or pausing each other.  *clock holds the counter's frequency, raw width
+ *     (16 or 32 bits) and a new epoch.
+ *
+ * int omni_hal_edges_send(const omni_port_hw_t* hw, const uint32_t* intervals, uint8_t n, uint8_t reply_edges);
+ *     Drive n + 1 alternating transitions separated by intervals[0..n-1] counter ticks (push-pull
+ *     during TX, first transition leaving idle_high; odd n returns to idle_high and holds active
+ *     idle drive for >= 200 ns before releasing).  Calls omni_port_tx_done() once the final edge
+ *     has ended.  If reply_edges > 0, immediately captures reply_edges alternating edges by DMA
+ *     and hands them over via omni_port_rx_edge() once all reply_edges arrive (or cancels capture
+ *     if the next send arrives first).  OMNI_E_BUSY while a transmission is still in progress.
+ *
+ * void omni_hal_edges_stop(const omni_port_hw_t* hw);
+ *     Stop DMA and release the timer channel and pin.
+ *
  * Output timers: ports that share a timer share its period.  The port layer refuses
  * configurations that would need two periods on one timer (omni_ports_check()); the HAL may assume
  * the requests it receives for one timer agree.
@@ -212,6 +229,15 @@ int omni_hal_waveform_send(const omni_port_hw_t* hw, const uint16_t* compare, ui
 #endif
 #ifndef omni_hal_waveform_stop
 void omni_hal_waveform_stop(const omni_port_hw_t* hw);
+#endif
+#ifndef omni_hal_edges_start
+int omni_hal_edges_start(const omni_port_hw_t* hw, bool idle_high, omni_clock_t* clock);
+#endif
+#ifndef omni_hal_edges_send
+int omni_hal_edges_send(const omni_port_hw_t* hw, const uint32_t* intervals, uint8_t n, uint8_t reply_edges);
+#endif
+#ifndef omni_hal_edges_stop
+void omni_hal_edges_stop(const omni_port_hw_t* hw);
 #endif
 #ifndef omni_hal_onewire_attach
 int omni_hal_onewire_attach(const omni_port_hw_t* hw);
