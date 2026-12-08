@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "omni_config.h"
+#include "omni_version.h"
 
 /* ---- Results ------------------------------------------------------------------------------ */
 
