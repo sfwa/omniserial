@@ -25,11 +25,27 @@ the F0/F3/F4 HAL have not run on hardware yet.
 
 ## Contents
 
-- [Protocols](#protocols) · [Roles](#roles) · [Detection](#detection)
+- [Releases](#releases) · [Protocols](#protocols) · [Roles](#roles) · [Detection](#detection)
 - [Using it](#using-it) · [DShot pulse widths](#dshot-pulse-widths) · [ESC bootloader link](#esc-bootloader-link) · [ArduPilot bootloader](#ardupilot-bootloader)
 - [The hardware contract](#the-hardware-contract) · [STM32](#stm32)
 - [Boards](#boards) · [Configuration](#configuration) · [Building and testing](#building-and-testing)
-- [Size](#size) · [Limitations](#limitations)
+- [Size](#size) · [Limitations](#limitations) · [Licence](#licence)
+
+## Releases
+
+[![Latest release](https://img.shields.io/github/v/release/sfwa/omniserial?include_prereleases&sort=semver)](https://github.com/sfwa/omniserial/releases)
+
+omniserial uses [Semantic Versioning](https://semver.org), sharing the same
+release process as [UKF](https://github.com/sfwa/ukf) and
+[NMPC](https://github.com/sfwa/nmpc). `main` carries `1.0.0-dev`, the work
+towards the first numbered release `1.0.0`. Once there is a release or release
+candidate, [pin it by its tag](RELEASING.md#using-a-release).
+
+- [RELEASING.md](RELEASING.md): the compatibility contract (public headers,
+  HAL contract, config switches, experimental paths, and non-ABI compiled C11
+  rules), wire/timing change policy, and how releases are made.
+- [CHANGELOG.md](CHANGELOG.md): what has changed in each release.
+- [CONTRIBUTING.md](CONTRIBUTING.md): what a pull request needs.
 
 ## Protocols
 
@@ -333,3 +349,7 @@ the HAL; 2.8 KB of RAM per port with the default rings.
 - Replies to bus masters are sent from `omni_port_poll()`, not from the interrupt.
 - With the default 64-edge ring and a 1 kHz poll, edges of fast UART traffic are dropped while the
   edge window times bits; detection only needs a sample of them.
+
+## Licence
+
+MIT License. See [LICENSE](LICENSE).

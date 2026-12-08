@@ -511,7 +511,7 @@ void host_onewire_emulate(uint16_t signature, uint16_t boot_start)
  * 0x2B 128 KB) and MCU flash pages of page bytes, programmed align bytes at a time. */
 void host_onewire_emulate_arm(uint8_t size, uint16_t page, uint8_t align)
 {
-    host_onewire_emulate((uint16_t)(size << 8 | 0x06U), 0);
+    host_onewire_emulate((uint16_t)(((unsigned)size << 8) | 0x06U), 0);
     bl.arm = 1;
     bl.page = page;
     bl.align = align;

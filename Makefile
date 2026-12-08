@@ -32,7 +32,7 @@ LIB_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(LIB_SRCS))
 EX_SRCS := $(if $(EXAMPLE),$(sort $(wildcard $(EXAMPLE)/*.c)))
 EX_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(EX_SRCS))
 
-.PHONY: all clean all-boards test sizes regcheck
+.PHONY: all clean all-boards test sizes regcheck version-check
 
 all: $(BUILD)/libomniserial.a $(if $(EXAMPLE),$(BUILD)/example.bin)
 	@$(SIZE) -t $(BUILD)/libomniserial.a | tail -1
@@ -67,6 +67,9 @@ all-boards:
 # Host tests (Python 3 and a C compiler).
 test:
 	cd tests && $(PYTHON) -m unittest discover -v
+
+version-check:
+	$(PYTHON) tools/check_version.py
 
 # ST's and ARM's CMSIS headers in CMSIS=<dir> (tests/regcheck/run.py says which); HAL_DMA=<ST's
 # stm32h7xx_hal_dma.h> adds the H7 DMA request numbers.
