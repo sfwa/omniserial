@@ -30,9 +30,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.cc }}
 
       - name: Run host unit and protocol simulation tests
-        env:
-          CC: ${{ matrix.cc }}
-        run: make test
+        run: make test CC=${{ matrix.cc }}
 
   stm32:
     name: STM32 bare-metal board builds (F0, F3, F4, H7)
