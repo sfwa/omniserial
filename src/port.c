@@ -975,6 +975,7 @@ int omni_port_send_channels(omni_port_t* p, const uint16_t* values, uint8_t n, u
     default:
         break;
     }
+    (void)v;
     (void)flags;
     if (r != OMNI_OK) return r;
     return send_bytes(p, p->m.rx.tx, (uint16_t)len);
