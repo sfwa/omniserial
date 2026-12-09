@@ -138,58 +138,81 @@ typedef struct omni_port {
     omni_port_config_t cfg;
     uint8_t caps;
     uint8_t started;
-    uint8_t listen;            /* OMNI_LISTEN_* applied to the hardware */
+    volatile uint8_t listen;   /* OMNI_LISTEN_* applied to the hardware (read by RX ISRs) */
     uint8_t profile;
-    uint8_t output;            /* a timer output (PWM, DShot, 4PM) is running */
+    volatile uint8_t output;   /* a timer output (PWM, DShot, 4PM) is running (read by edge ISR) */
     uint8_t last_state, last_protocol;
     uint8_t pending_profile;   /* UART profile to change to once the reply in flight has gone */
     uint8_t tx_started;        /* sends started (poll) ... */
     volatile uint8_t tx_finished;  /* ... and finished (interrupt) */
     omni_port_status_t status;
     omni_clock_t clock;
-    omni_detect_t det;
-    /* channels: the latest value of each slot and when it came */
-    omni_channels_t ch;
-    uint32_t ch_ms[OMNI_MAX_CHANNELS];
-    uint32_t ch_seq;
-    /* interrupt to poll */
+    /* interrupt to poll: UART byte ring and timer edge ring are mutually exclusive by listen mode */
     volatile uint16_t rx_head, rx_tail;
     volatile uint8_t rx_lost;  /* set by the interrupt, cleared by the poll */
     uint8_t rx_overflow;       /* the interrupt's: flag the next byte */
-    uint8_t rx_byte[OMNI_RX_RING];
-    uint8_t rx_flags[OMNI_RX_RING];
     volatile uint16_t edge_head, edge_tail;
     volatile uint8_t edge_lost;
     uint8_t edge_overflow;     /* edges were dropped; the last one is kept to time the next from */
     uint8_t edge_drop_level, edge_drop_flags;
     uint32_t edge_drop_ticks;
-    omni_edge_t edges[OMNI_EDGE_RING];
+    union {
+        struct {
+            uint8_t byte[OMNI_RX_RING];
+            uint8_t flags[OMNI_RX_RING];
+        } rx;
+        omni_edge_t edges[OMNI_EDGE_RING];
+    } ring;
     /* events to the application */
     uint8_t ev_head, ev_tail;
     uint32_t ev_lost;
     omni_event_t events[OMNI_EVENT_QUEUE];
-    /* sessions */
+    /* Mode-specific state: timer-output ports (actuators and 4PM sources) never run detection,
+     * channels, SRXL2/iBUS sessions or UART TX. */
+    union {
+        struct {
+            omni_detect_t det;
+            /* channels: the latest value of each slot and when it came */
+            omni_channels_t ch;
+            uint32_t ch_ms[OMNI_MAX_CHANNELS];
+            uint32_t ch_seq;
 #if OMNI_SRXL2
-    uint8_t srxl2_on;
-    omni_srxl2_session_t srxl2;
+            uint8_t srxl2_on;
+#endif
+#if OMNI_SRXL2 || OMNI_IBUS
+            union {
+#if OMNI_SRXL2
+                omni_srxl2_session_t srxl2;
 #endif
 #if OMNI_IBUS
-    omni_ibus_sensors_t ibus;
+                omni_ibus_sensors_t ibus;
 #endif
+            } sess;
+#endif
+            uint8_t tx[OMNI_TX_BUFFER];
+        } rx;
+#if OMNI_DSHOT || OMNI_FOURPM
+        struct {
+            union {
 #if OMNI_DSHOT
-    omni_dshot_timing_t dshot_timing;
-    omni_edt_t edt;
-    uint16_t compare[17];
+                struct {
+                    omni_dshot_timing_t timing;
+                    omni_edt_t edt;
+                    uint16_t compare[17];
+                } dshot;
 #endif
 #if OMNI_FOURPM
-    omni_fourpm_timing_t fourpm_timing;
-    uint32_t fourpm_intervals[OMNI_FOURPM_MAX_INTERVALS];
+                struct {
+                    omni_fourpm_timing_t timing;
+                    uint32_t intervals[OMNI_FOURPM_MAX_INTERVALS];
+                } fourpm;
 #endif
-#if OMNI_DSHOT || OMNI_FOURPM
-    omni_edge_t reply[24];
-    uint8_t reply_n;
+            } proto;
+            omni_edge_t reply[24];
+            uint8_t reply_n;
+        } out;
 #endif
-    uint8_t tx[OMNI_TX_BUFFER];
+    } m;
 } omni_port_t;
 
 /* Validate the configuration against the hardware and set the port up.  Outputs (actuator, source)
@@ -235,7 +258,8 @@ int omni_port_send_channels(omni_port_t* p, const uint16_t* values, uint8_t n, u
  * receiver, for instance).  OMNI_E_BUSY while the previous send is in progress. */
 int omni_port_send(omni_port_t* p, const uint8_t* data, uint16_t n);
 
-/* Sessions' prepared answers: never assembled while a master waits. */
+/* Sessions' prepared answers: never assembled while a master waits.  omni_port_ibus_sensors()
+ * returns NULL on timer-output ports or while an SRXL2 session is active on the port. */
 #if OMNI_SRXL2
 void omni_port_srxl2_telemetry(omni_port_t* p, const uint8_t data[16]);
 #endif
