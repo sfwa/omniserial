@@ -135,6 +135,7 @@ def lib():
         L.t_srxl2_telemetry.argtypes = [ctypes.c_int, ctypes.c_char_p]
         L.t_esc_requested.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_uint32]
         L.t_ibus_sensor.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32]
+        L.t_has_ibus_sensors.argtypes = [ctypes.c_int]
         L.host_uart.argtypes = [ctypes.c_int, u32p]
         L.host_timer.argtypes = [ctypes.c_int, u32p]
         L.host_edges.argtypes = [ctypes.c_int, u32p]

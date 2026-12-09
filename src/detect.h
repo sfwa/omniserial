@@ -107,51 +107,59 @@ typedef struct {
     uint8_t uart_first;        /* start at the first UART profile, not edges (an SRXL2 device must
                                   hear a master's start-up handshakes at 115200) */
     uint16_t dshot_rate;
-    uint8_t pulse_kind;        /* OMNI_PROTO_PWM or ONESHOT125 once seen */
-    uint8_t pulse_inverted;
-    uint8_t pulse_prev_ok;     /* the last pulse had a plausible period */
     uint32_t since;            /* ms: current listening mode started */
     uint32_t pending;          /* header-less frames waiting for the gap that shows they were whole */
     uint16_t evidence[OMNI_PROTO_COUNT];
-    /* UART parsers */
+    /* Mutually exclusive parser state for the active listening mode / UART profile. */
+    union {
 #if OMNI_SBUS
-    omni_sbus_parser_t sbus;
+        omni_sbus_parser_t sbus;
 #endif
 #if OMNI_CRSF
-    omni_crsf_parser_t crsf;
+        omni_crsf_parser_t crsf;
 #endif
+#if OMNI_IBUS || OMNI_DSM || OMNI_SRXL2 || OMNI_ESC_TELEM
+        /* 115200 (and 125k DSM / 400k SRXL2): protocols that share a UART profile */
+        struct {
 #if OMNI_IBUS
-    omni_ibus_parser_t ibus;
+            omni_ibus_parser_t ibus;
 #endif
 #if OMNI_DSM
-    omni_dsm_parser_t dsm;
-    omni_dsm_resolver_t dsm_res;
+            omni_dsm_parser_t dsm;
+            omni_dsm_resolver_t dsm_res;
 #endif
 #if OMNI_SRXL2
-    omni_srxl2_parser_t srxl2;
+            omni_srxl2_parser_t srxl2;
 #endif
 #if OMNI_ESC_TELEM
-    omni_esc_parser_t esc;
+            omni_esc_parser_t esc;
 #endif
-    /* edge recognisers */
+        } u115200;
+#endif
+        /* Edge capture: pulse / PPM / DShot / 4PM recognisers plus UART bit timing */
+        struct {
 #if OMNI_PULSE
-    omni_pulse_rx_t pulse;
-    omni_ppm_rx_t ppm[2];      /* measured from rising, from falling edges */
-    uint32_t pulse_period_ns;
+            omni_pulse_rx_t pulse;
+            omni_ppm_rx_t ppm[2];      /* measured from rising, from falling edges */
+            uint32_t pulse_period_ns;
+            uint8_t pulse_kind;        /* OMNI_PROTO_PWM or ONESHOT125 once seen */
+            uint8_t pulse_inverted;
+            uint8_t pulse_prev_ok;     /* the last pulse had a plausible period */
 #endif
 #if OMNI_DSHOT
-    omni_dshot_rx_t dshot;
+            omni_dshot_rx_t dshot;
 #endif
 #if OMNI_FOURPM
-    omni_fourpm_rx_t fourpm;
+            omni_fourpm_rx_t fourpm;
 #endif
-    /* UART bit timing from edges */
-    uint32_t bit_min_ns[2];    /* two shortest intervals between edges */
-    uint16_t bit_edges;
-    uint8_t idle_level;        /* level during the longest interval seen */
-    uint32_t idle_longest_ns;
-    uint32_t last_edge;
-    uint8_t have_edge;
+            uint32_t bit_min_ns[2];    /* two shortest intervals between edges */
+            uint16_t bit_edges;
+            uint8_t idle_level;        /* level during the longest interval seen */
+            uint32_t idle_longest_ns;
+            uint32_t last_edge;
+            uint8_t have_edge;
+        } edge;
+    } u;
 } omni_detect_t;
 
 /* Begin (or restart) detection: allowed protocols, the wire's capabilities. */
