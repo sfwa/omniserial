@@ -38,6 +38,17 @@ class Build(unittest.TestCase):
     def test_smallest_channel_count(self):
         self.assertIsNone(compile_all({'OMNI_MAX_CHANNELS': 18}))
 
+    def test_union_groups_left_out(self):
+        groups = (
+            {'OMNI_SRXL2': 0, 'OMNI_IBUS': 0},
+            {'OMNI_DSHOT': 0, 'OMNI_FOURPM': 0},
+            {'OMNI_IBUS': 0, 'OMNI_DSM': 0, 'OMNI_SRXL2': 0, 'OMNI_ESC_TELEM': 0},
+            {'OMNI_PULSE': 0, 'OMNI_DSHOT': 0, 'OMNI_FOURPM': 0},
+            {'OMNI_SBUS': 0, 'OMNI_CRSF': 0, 'OMNI_IBUS': 0, 'OMNI_DSM': 0, 'OMNI_SRXL2': 0, 'OMNI_ESC_TELEM': 0},
+        )
+        for defs in groups:
+            self.assertIsNone(compile_all(defs, ['-pedantic']), defs)
+
 
 if __name__ == '__main__':
     unittest.main()

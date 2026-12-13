@@ -209,11 +209,14 @@ void t_esc_requested(int i, uint8_t esc, uint32_t now) { omni_port_esc_requested
 void t_ibus_sensor(int i, uint8_t index, uint8_t type, uint8_t size, uint32_t value)
 {
     omni_ibus_sensors_t* s = omni_port_ibus_sensors(&ports[i]);
+    if (!s) return;
     s->sensors[index].type = type;
     s->sensors[index].size = size;
     s->sensors[index].value = value;
     if (index + 1U > s->count) s->count = (uint8_t)(index + 1U);
 }
+
+int t_has_ibus_sensors(int i) { return omni_port_ibus_sensors(&ports[i]) != 0; }
 
 /* ---- Codecs -------------------------------------------------------------------------------- */
 

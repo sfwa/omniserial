@@ -399,6 +399,37 @@ class Sensors(unittest.TestCase):
         self.assertIn(omni.ibus_packet(0x80, 2), replies)
         self.assertNotIn(omni.ibus_packet(0x80, 3), replies)
 
+    def test_srxl2_and_ibus_sessions_isolated(self):
+        # Preparing SRXL2 telemetry before SRXL2 starts must not clobber pre-registered iBUS sensors.
+        p = Port(rx_pin=0, tx_pin=pin('C', 6, 7), timer_pin=0, timer=0, role=omni.ROLE_SENSOR,
+                 srxl2_policy=omni.SRXL2_DEVICE, srxl2_id=0x30)
+        self.assertEqual(p.result, omni.OK)
+        self.assertEqual(p.L.t_has_ibus_sensors(0), 1)
+        p.L.t_ibus_sensor(0, 0, 0x01, 2, 400)
+        p.L.t_srxl2_telemetry(0, bytes([0xAA] * 16))
+        line = Line(p, baud=115200, **PLAIN)
+        for rnd in range(20):
+            line.send(rnd * 7 * 1000000, omni.ibus_packet(0x80, 1))
+        replies = b''
+        for ms in range(0, 150):
+            line.run(ms * 1000000, (ms + 1) * 1000000)
+            p.poll(ms + 1)
+            replies += p.take_tx()
+            p.tx_done()
+        self.assertEqual(p.status()['protocol'], omni.IBUS_TELEM)
+        self.assertIn(omni.ibus_packet(0x80, 1), replies)
+
+        # Redetecting into SRXL2 activates the SRXL2 arm and hides iBUS sensors until redetect clears it.
+        p.L.t_redetect(0, 200)
+        p.poll(201)
+        sline = Line(p, baud=115200, **PLAIN)
+        sline.send(205 * 1000000, omni.srxl2_handshake(0x10, 0x30))
+        run_line(p, sline, 220, start_ms=201)
+        self.assertEqual(p.status()['protocol'], omni.SRXL2)
+        self.assertEqual(p.L.t_has_ibus_sensors(0), 0)
+        p.L.t_redetect(0, 230)
+        self.assertEqual(p.L.t_has_ibus_sensors(0), 1)
+
 
 class EscTelemetry(unittest.TestCase):
     def setUp(self):
@@ -521,6 +552,20 @@ class Outputs(unittest.TestCase):
         frame = omni.crsf_frame(0x08, bytes(8))
         self.assertEqual(p.L.t_send(0, frame, len(frame)), omni.OK)
         self.assertEqual(p.take_tx(), frame)
+
+    def test_timer_output_guards_rx_apis(self):
+        p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT, rate=600, dma=1)
+        self.assertEqual(p.result, omni.OK)
+        present, _, meta = p.channels()
+        self.assertEqual((present, meta[5]), (0, 0))
+        self.assertEqual(p.L.t_age(0, 0, 10), 0xFFFFFFFF)
+        self.assertEqual(p.L.t_send(0, b'abc', 3), omni.E_STATE)
+        self.assertEqual(p.L.t_has_ibus_sensors(0), 0)
+        p.L.t_srxl2_telemetry(0, bytes(16))
+        p.L.t_esc_requested(0, 1, 10)
+        p.L.t_redetect(0, 10)
+        # Actuator state remains intact after RX-only API calls.
+        self.assertEqual(p.L.t_dshot(0, 1046, 0, 11), omni.OK)
 
 
 class Resources(unittest.TestCase):
