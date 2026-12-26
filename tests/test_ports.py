@@ -388,6 +388,19 @@ class Srxl2(unittest.TestCase):
             p.poll(ms)
         self.assertEqual(p.uart()['baud'], 115200)
 
+    def test_redetect_drops_a_waiting_rate_change(self):
+        p = self.single_wire(protocol=omni.SRXL2, srxl2_policy=omni.SRXL2_DEVICE, srxl2_id=0x31)
+        p.poll(1)
+        p.rx(omni.srxl2_handshake(0x10, 0x31), omni.RX_IDLE)
+        p.poll(2)                                                      # answered: a send in flight
+        p.rx(omni.srxl2_handshake(0x10, 0xFF, baud=1), omni.RX_IDLE)
+        p.poll(3)                                                      # 400000 once it has gone
+        self.assertEqual(p.uart()['baud'], 115200)
+        p.L.t_redetect(0, 4)
+        for ms in range(5, 20):
+            p.poll(ms)
+        self.assertEqual(p.uart()['baud'], 115200)
+
     def test_observer_never_answers(self):
         p = self.single_wire(role=omni.ROLE_OBSERVER, srxl2_policy=omni.SRXL2_DEVICE, srxl2_id=0x30)
         line = Line(p, baud=115200, **PLAIN)

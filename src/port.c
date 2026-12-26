@@ -643,6 +643,7 @@ void omni_port_stop(omni_port_t* p)
 void omni_port_redetect(omni_port_t* p, uint32_t now_ms)
 {
     if (!p->started || is_timer_output(p)) return;
+    p->pending_profile = 0xFF;
     if (p->cfg.protocol != OMNI_PROTO_NONE) {
         omni_detect_fixed(&p->m.rx.det, p->cfg.protocol, profile_of(&p->cfg), p->caps, now_ms);
     } else {
