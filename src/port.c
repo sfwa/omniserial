@@ -320,7 +320,8 @@ static void srxl2_act(omni_port_t* p, const omni_srxl2_action_t* act, uint32_t n
          * is, the rate changes once it has gone. */
         p->pending_profile = act->baud == OMNI_SRXL2_FAST_BAUD ? OMNI_UART_400000 : OMNI_UART_115200;
     }
-    if (act->length != 0U || act->baud != 0U) {
+    if (p->m.rx.srxl2_master != p->m.rx.sess.srxl2.master || act->baud != 0U) {
+        p->m.rx.srxl2_master = p->m.rx.sess.srxl2.master;
         omni_event_t* e = event(p, OMNI_EV_SRXL2, now_ms);
         e->u.srxl2.master = p->m.rx.sess.srxl2.master;
         e->u.srxl2.baud = p->m.rx.sess.srxl2.baud;

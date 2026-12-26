@@ -182,6 +182,7 @@ typedef struct omni_port {
             uint32_t heard_ms;         /* the last valid frame of any kind */
 #if OMNI_SRXL2
             uint8_t srxl2_on;
+            uint8_t srxl2_master;      /* as last reported */
 #endif
 #if OMNI_SRXL2 || OMNI_IBUS
             union {

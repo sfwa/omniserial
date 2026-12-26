@@ -388,6 +388,26 @@ class Srxl2(unittest.TestCase):
             p.poll(ms)
         self.assertEqual(p.uart()['baud'], 115200)
 
+    def test_session_event_once_per_change(self):
+        """One event as a master joins and one as the rate changes, not one per telemetry reply."""
+        p = self.single_wire(protocol=omni.SRXL2, srxl2_policy=omni.SRXL2_DEVICE, srxl2_id=0x31)
+        evs = []
+
+        def heard(ms, data):
+            p.rx(data, omni.RX_IDLE)
+            p.poll(ms)
+            p.tx_done()
+            evs.extend(p.events())
+
+        p.poll(1)
+        heard(2, omni.srxl2_handshake(0x10, 0x31))
+        for k in range(3):
+            heard(4 + 3 * k, omni.srxl2_channels([32768] * 4, 0xF, reply_id=0x31))
+        heard(13, omni.srxl2_handshake(0x10, 0xFF, baud=1))
+        for k in range(3):
+            heard(16 + 3 * k, omni.srxl2_channels([32768] * 4, 0xF, reply_id=0x31))
+        self.assertEqual([e[3:5] for e in evs if e[0] == omni.EV_SRXL2], [(0x10, 115200), (0x10, 400000)])
+
     def test_redetect_drops_a_waiting_rate_change(self):
         p = self.single_wire(protocol=omni.SRXL2, srxl2_policy=omni.SRXL2_DEVICE, srxl2_id=0x31)
         p.poll(1)
