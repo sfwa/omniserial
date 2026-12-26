@@ -324,7 +324,16 @@ typedef struct {
     channel_t ch[4];
 } tim_state_t;
 
-static tim_state_t timers[MAX_TIMER];
+/* The timers with capture and compare channels: 1-5 and 8, then 9-14 (F4) or 12-17.  Slot 0 is for a
+ * number that is none of them, and is never claimed. */
+#if OMNI_FAMILY == OMNI_FAMILY_F4
+static const uint8_t slot_of[MAX_TIMER] = {0, 1, 2, 3, 4, 5, 0, 0, 6, 7, 8, 9, 10, 11, 12};
+#else
+static const uint8_t slot_of[MAX_TIMER] = {0, 1, 2, 3, 4, 5, 0, 0, 6, 0, 0, 0, 7, 8, 9, 10, 11, 12};
+#endif
+static tim_state_t timers[13];
+
+static inline tim_state_t* timer_state(uint8_t timer) { return &timers[slot_of[timer]]; }
 
 static volatile uint32_t* ccmr(uint32_t base, uint8_t c)
 {
@@ -347,7 +356,7 @@ static int timer_claim(const omni_port_hw_t* hw, uint8_t mode, uint32_t psc, uin
     unit_t u;
     if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U || !timer_unit(hw->timer, &u))
         return OMNI_E_UNSUPPORTED;
-    tim_state_t* t = &timers[hw->timer];
+    tim_state_t* t = timer_state(hw->timer);
     channel_t* c = &t->ch[hw->channel - 1U];
     if (c->state != C_OFF) return OMNI_E_CONFLICT;
     if (t->users != 0U && (t->mode != mode || t->psc != psc || t->arr != arr)) return OMNI_E_CONFLICT;
@@ -385,7 +394,7 @@ static int timer_claim(const omni_port_hw_t* hw, uint8_t mode, uint32_t psc, uin
 static void timer_release(const omni_port_hw_t* hw)
 {
     if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U) return;
-    tim_state_t* t = &timers[hw->timer];
+    tim_state_t* t = timer_state(hw->timer);
     channel_t* c = &t->ch[hw->channel - 1U];
     if (c->state == C_OFF) return;
     const uint8_t n = hw->channel;
@@ -474,7 +483,7 @@ int omni_hal_pulse_start(const omni_port_hw_t* hw, uint32_t period_ns, bool acti
 void omni_hal_pulse_set(const omni_port_hw_t* hw, uint32_t width_ticks)
 {
     if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U) return;
-    const tim_state_t* t = &timers[hw->timer];
+    const tim_state_t* t = timer_state(hw->timer);
     if (t->ch[hw->channel - 1U].state != C_PWM) return;
     R(t->base, TIM_CCR1 + 4U * (hw->channel - 1U)) = width_ticks;   /* preloaded: the next period */
 }
@@ -592,7 +601,7 @@ int omni_hal_waveform_send(const omni_port_hw_t* hw, const uint16_t* compare, ui
 {
     if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U || n == 0U || n > 20U)
         return OMNI_E_ARGUMENT;
-    tim_state_t* t = &timers[hw->timer];
+    tim_state_t* t = timer_state(hw->timer);
     channel_t* c = &t->ch[hw->channel - 1U];
     if (t->mode != T_WAVEFORM || c->state == C_OFF) return OMNI_E_STATE;
     if (c->state == C_SENDING || c->state == C_ENDING) return OMNI_E_BUSY;
@@ -625,7 +634,7 @@ int omni_hal_waveform_send(const omni_port_hw_t* hw, const uint16_t* compare, ui
 void omni_hal_waveform_stop(const omni_port_hw_t* hw)
 {
     if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U) return;
-    const channel_t* c = &timers[hw->timer].ch[hw->channel - 1U];
+    const channel_t* c = &timer_state(hw->timer)->ch[hw->channel - 1U];
     if (c->route != 0U) R(dma_base(c->route), DMA_SCR(dma_stream(c->route))) = 0;
     timer_release(hw);
 }
@@ -761,7 +770,7 @@ int omni_hal_edges_send(const omni_port_hw_t* hw, const uint32_t* intervals, uin
     if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U || !intervals || n == 0U || n > 24U ||
         reply_edges > REPLY_EDGES)
         return OMNI_E_ARGUMENT;
-    tim_state_t* t = &timers[hw->timer];
+    tim_state_t* t = timer_state(hw->timer);
     const uint8_t ch = hw->channel;
     channel_t* c = &t->ch[ch - 1U];
     if (t->mode != T_EDGES || c->state == C_OFF) return OMNI_E_STATE;
@@ -832,7 +841,7 @@ void omni_hal_edges_stop(const omni_port_hw_t* hw)
 {
     if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U) return;
     const uint32_t primask = irq_off();
-    const channel_t* c = &timers[hw->timer].ch[hw->channel - 1U];
+    const channel_t* c = &timer_state(hw->timer)->ch[hw->channel - 1U];
     if (c->route != 0U) {
         const uint32_t d = dma_base(c->route), s = dma_stream(c->route);
         R(d, DMA_SCR(s)) = 0;
@@ -850,7 +859,7 @@ void omni_stm32_dma_irq(uint8_t route)
     const uint32_t d = dma_base(route), s = dma_stream(route);
     const uint32_t flags = (R(d, s < 4U ? DMA_LISR : DMA_HISR) >> DMA_FLAGS_SHIFT(s)) & DMA_ALL_FLAGS;
     dma_clear(route);
-    tim_state_t* t = &timers[route_timer[ROUTE(route)]];
+    tim_state_t* t = timer_state(route_timer[ROUTE(route)]);
     const uint8_t n = route_channel[ROUTE(route)];
     if (n < 1U || n > 4U) return;
     channel_t* c = &t->ch[n - 1U];
@@ -1064,7 +1073,7 @@ static void replies_ended(tim_state_t* t)
 void omni_stm32_timer_irq(uint8_t timer)
 {
     if (timer >= MAX_TIMER) return;
-    tim_state_t* t = &timers[timer];
+    tim_state_t* t = timer_state(timer);
     if (t->mode == T_OFF) return;
     const uint32_t b = t->base;
     const uint32_t sr = R(b, TIM_SR);
