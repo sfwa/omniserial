@@ -91,8 +91,8 @@ typedef struct {
 
 typedef struct {
     uint32_t base;             /* ticks of the frame's first leading edge */
-    uint32_t start[16];        /* each pulse's leading edge, from base */
-    uint32_t width[16];
+    uint32_t second, latest;   /* leading edges of the second and the latest pulse, from base */
+    uint16_t width[16];        /* ticks, saturating */
     uint32_t last;             /* ticks of the previous edge */
     uint8_t pulses;
     uint8_t active;            /* level of a pulse: 1 for ordinary DShot, 0 for bidirectional */
