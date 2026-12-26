@@ -600,6 +600,12 @@ class Outputs(unittest.TestCase):
         p.L.host_waveform_on_send(3, omni.CALLBACK())
         self.assertEqual(got, 49)
 
+    def test_impossible_timing_releases_the_timer(self):
+        omni.lib().host_waveform_hz(3, 1000000)                 # under two ticks in a DShot600 bit
+        p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT, rate=600, dma=1)
+        self.assertEqual(p.result, omni.E_RANGE)
+        self.assertEqual(p.timer_state()['waveform_on'], 0)
+
     def test_sbus_source(self):
         p = Port(rx_pin=0, role=omni.ROLE_SOURCE, protocol=omni.SBUS)
         self.assertEqual(p.result, omni.OK)

@@ -539,11 +539,12 @@ static int start_output(omni_port_t* p)
     if (OMNI_PROTO_BIT(c->protocol) & OMNI_PROTOS_DSHOT) {
         const bool bidir = c->protocol == OMNI_PROTO_DSHOT_BIDIR;
         int r = omni_hal_waveform_start(p->hw, 1000000U / c->rate, bidir, &p->clock);
+        if (r != OMNI_OK) return r;
         const bool defaults = c->dshot_zero == 0U && c->dshot_one == 0U;
-        if (r == OMNI_OK)
-            r = omni_dshot_timing(c->rate, p->clock.hz, defaults ? OMNI_DSHOT_ZERO_DEFAULT : c->dshot_zero,
-                                  defaults ? OMNI_DSHOT_ONE_DEFAULT : c->dshot_one, &p->m.out.proto.dshot.timing);
+        r = omni_dshot_timing(c->rate, p->clock.hz, defaults ? OMNI_DSHOT_ZERO_DEFAULT : c->dshot_zero,
+                              defaults ? OMNI_DSHOT_ONE_DEFAULT : c->dshot_one, &p->m.out.proto.dshot.timing);
         if (r == OMNI_OK) p->status.dshot_rate = c->rate;
+        else omni_hal_waveform_stop(p->hw);
         return r;
     }
 #endif

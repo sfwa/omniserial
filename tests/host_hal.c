@@ -17,6 +17,7 @@ typedef struct {
     uint32_t pulse_period_ns, pulse_width;
     int waveform_on, waveform_inverted, waveform_sends, waveform_capture;
     uint32_t waveform_bit_ns;
+    uint32_t waveform_hz;       /* 0: 48 MHz */
     void (*waveform_on_send)(void);
     uint16_t compare[32];
     uint8_t compare_n;
@@ -118,7 +119,7 @@ int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inve
     u->waveform_on = 1;
     u->waveform_inverted = inverted;
     u->waveform_bit_ns = bit_ns;
-    clock->hz = 48000000U;
+    clock->hz = u->waveform_hz ? u->waveform_hz : 48000000U;
     clock->bits = 32;
     clock->epoch = ++epoch;
     return OMNI_OK;
@@ -180,6 +181,12 @@ void host_reset(void)
 void host_refuse(int unit, int result)
 {
     units[unit % UNITS].refuse = result;
+}
+
+/* The clock the unit's next waveform gets. */
+void host_waveform_hz(int unit, uint32_t hz)
+{
+    units[unit % UNITS].waveform_hz = hz;
 }
 
 /* Called inside each send, before it: a HAL that hands over the previous reply only then. */
