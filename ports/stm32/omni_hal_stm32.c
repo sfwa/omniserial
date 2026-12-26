@@ -626,7 +626,15 @@ int omni_hal_waveform_send(const omni_port_hw_t* hw, const uint16_t* compare, ui
     channel_t* c = &t->ch[hw->channel - 1U];
     if (t->mode != T_WAVEFORM || c->state == C_OFF) return OMNI_E_STATE;
     if (c->state == C_SENDING || c->state == C_ENDING) return OMNI_E_BUSY;
-    if (t->replying) leave_reply(t);
+    /* Sending from here on, so that another channel's frame that ends now opens no reply window. */
+    uint32_t primask = irq_off();
+    const bool replying = t->replying;
+    if (!replying) c->state = C_SENDING;
+    irq_restore(primask);
+    if (replying) {
+        leave_reply(t);
+        c->state = C_SENDING;
+    }
     const uint8_t route = c->route;
     uint32_t* buf = dma_buf[ROUTE(route)];
     for (uint8_t i = 0; i < n; i++) buf[i] = compare[i];
@@ -635,10 +643,11 @@ int omni_hal_waveform_send(const omni_port_hw_t* hw, const uint16_t* compare, ui
         __asm__ volatile("dsb" ::: "memory");
     }
     c->then_capture = then_capture;
-    c->state = C_SENDING;
     /* Each compare event loads the next period's width: an idle period, the bits, idle again. */
     dma_start(t, hw->channel, route, n, DMA_SCR_DIR_M2P | DMA_SCR_TCIE | DMA_SCR_TEIE);
+    primask = irq_off();                   /* the handlers change this register too */
     R(t->base, TIM_DIER) |= TIM_DIER_CC1DE << (hw->channel - 1U);
+    irq_restore(primask);
     return OMNI_OK;
 }
 
