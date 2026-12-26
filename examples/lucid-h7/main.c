@@ -16,12 +16,13 @@
 
 extern volatile uint32_t ticks_ms;
 
-static omni_port_t rcin, esc, motor[MOTORS];
-static const omni_port_hw_t rcin_hw = BOARD_RCIN_HW(&rcin);
-static const omni_port_hw_t esc_hw = BOARD_ESC_TELEM_HW(&esc);
+static omni_full_port_t rcin, esc;
+static omni_output_port_t motor[MOTORS];
+static const omni_port_hw_t rcin_hw = BOARD_RCIN_HW(&rcin.port);
+static const omni_port_hw_t esc_hw = BOARD_ESC_TELEM_HW(&esc.port);
 static const omni_port_hw_t motor_hw[MOTORS] = {
-    BOARD_MOTOR1_HW(&motor[0]), BOARD_MOTOR2_HW(&motor[1]), BOARD_MOTOR3_HW(&motor[2]),
-    BOARD_MOTOR4_HW(&motor[3]), BOARD_MOTOR5_HW(&motor[4]), BOARD_MOTOR6_HW(&motor[5]),
+    BOARD_MOTOR1_HW(&motor[0].port), BOARD_MOTOR2_HW(&motor[1].port), BOARD_MOTOR3_HW(&motor[2].port),
+    BOARD_MOTOR4_HW(&motor[3].port), BOARD_MOTOR5_HW(&motor[4].port), BOARD_MOTOR6_HW(&motor[5].port),
 };
 
 /* What the application keeps from the events. */
@@ -67,7 +68,7 @@ static void events(omni_port_t* p, int index)
     while (omni_port_event(p, &ev)) {
         switch (ev.type) {
         case OMNI_EV_LINK:
-            if (p == &rcin) {
+            if (p == &rcin.port) {
                 app.rc_link = ev.u.link;
                 led(BOARD_LED_ACT, ev.u.link != 0U);
             }
@@ -92,7 +93,7 @@ static void events(omni_port_t* p, int index)
 
 int main(void)
 {
-    omni_port_t* all[2 + MOTORS] = {&rcin, &esc};
+    omni_port_t* all[2 + MOTORS] = {&rcin.port, &esc.port};
     uint32_t now = ticks_ms;
 
     omni_port_config_t cfg = omni_port_defaults(OMNI_ROLE_RC_INPUT);
@@ -104,8 +105,8 @@ int main(void)
         cfg = omni_port_defaults(OMNI_ROLE_ACTUATOR);
         cfg.protocol = OMNI_PROTO_DSHOT_BIDIR;
         cfg.rate = OMNI_DSHOT600;
-        if (omni_port_init(&motor[i], &motor_hw[i], &cfg, now) != OMNI_OK) fail();
-        all[2 + i] = &motor[i];
+        if (omni_output_port_init(&motor[i], &motor_hw[i], &cfg, now) != OMNI_OK) fail();
+        all[2 + i] = &motor[i].port;
     }
     if (omni_ports_check(all, 2 + MOTORS, 0) != OMNI_OK) fail();
 
@@ -117,18 +118,19 @@ int main(void)
     unsigned asked = 0;
     for (;;) {
         now = ticks_ms;
-        omni_port_poll(&rcin, now);
-        omni_port_poll(&esc, now);
-        events(&rcin, -1);
-        events(&esc, -1);
+        omni_port_poll(&rcin.port, now);
+        omni_port_poll(&esc.port, now);
+        events(&rcin.port, -1);
+        events(&esc.port, -1);
         if (now == last) continue;
         last = now;
         for (unsigned i = 0; i < MOTORS; i++) {
-            omni_port_poll(&motor[i], now);
-            events(&motor[i], (int)i);
+            omni_port_t* m = &motor[i].port;
+            omni_port_poll(m, now);
+            events(m, (int)i);
             /* Stop, with a UART telemetry request to one motor in turn every 10 ms. */
             const bool ask = now % 10U == 0U && i == asked;
-            if (omni_port_dshot(&motor[i], 0, ask, now) == OMNI_OK && ask) omni_port_esc_requested(&esc, (uint8_t)i, now);
+            if (omni_port_dshot(m, 0, ask, now) == OMNI_OK && ask) omni_port_esc_requested(&esc.port, (uint8_t)i, now);
         }
         if (now % 10U == 0U) asked = (asked + 1U) % MOTORS;
     }

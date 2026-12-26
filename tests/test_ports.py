@@ -738,6 +738,46 @@ class Outputs(unittest.TestCase):
         self.assertEqual(p.L.t_dshot(0, 1046, 0, 11), omni.OK)
 
 
+class OutputPorts(Outputs):
+    """The same outputs, in an omni_output_port_t: the storage of a port that is only an output."""
+
+    def setUp(self):
+        super().setUp()
+        Port.small_outputs = True
+        self.addCleanup(setattr, Port, 'small_outputs', False)
+
+    def test_other_roles_need_a_full_port(self):
+        for role, protocol in ((omni.ROLE_RC_INPUT, omni.PROTO_NONE), (omni.ROLE_CONSUMER, omni.DSHOT),
+                               (omni.ROLE_SOURCE, omni.SBUS)):
+            p = Port(role=role, protocol=protocol, output=True)
+            self.assertEqual(p.result, omni.E_ARGUMENT)
+            self.assertEqual((p.uart()['on'], p.timer_state()['capture_on']), (0, 0))
+
+
+class FailedPorts(unittest.TestCase):
+    def test_a_port_that_was_refused_answers_safely(self):
+        """An application that carries on after a refused set-up gets no channels, not a crash."""
+        for kw in (dict(allowed=0), dict(role=omni.ROLE_ACTUATOR), dict(protocol=omni.CRSF, usart=0),
+                   dict(protocol=omni.PWM, timer=0), dict(role=omni.ROLE_RC_INPUT, output=True)):
+            omni.reset()
+            p = Port(**kw)
+            self.assertNotEqual(p.result, omni.OK, kw)
+            p.edge(100, 1)
+            p.rx(b'abc')
+            p.poll(1)
+            present, _, meta = p.channels()
+            self.assertEqual((present, meta[5], p.L.t_age(0, 0, 10)), (0, 0, 0xFFFFFFFF), kw)
+            self.assertEqual(p.L.t_send(0, b'abc', 3), omni.E_STATE, kw)
+            self.assertEqual(p.L.t_dshot(0, 0, 0, 1), omni.E_STATE, kw)
+            self.assertEqual(p.L.t_has_ibus_sensors(0), 0, kw)
+            p.L.t_srxl2_telemetry(0, bytes(16))
+            p.L.t_esc_requested(0, 1, 10)
+            p.L.t_redetect(0, 10)
+            p.L.t_stop(0)
+            culprit = omni.ctypes.c_uint32()
+            self.assertEqual(p.L.t_check(1, omni.ctypes.byref(culprit)), omni.OK, kw)
+
+
 class Resources(unittest.TestCase):
     def setUp(self):
         omni.reset()
@@ -1027,6 +1067,15 @@ class FourpmPorts(unittest.TestCase):
         Port(1, usart=0, timer=3, channel=4, role=omni.ROLE_CONSUMER, protocol=omni.FOURPM,
              timer_pin=pin('B', 1, 2))
         self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.E_CONFLICT)
+
+
+class FourpmOutputPorts(FourpmPorts):
+    """The same, with actuators and sources in an omni_output_port_t."""
+
+    def setUp(self):
+        super().setUp()
+        Port.small_outputs = True
+        self.addCleanup(setattr, Port, 'small_outputs', False)
 
 
 if __name__ == '__main__':

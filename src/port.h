@@ -2,15 +2,15 @@
  * Ports: one connector each, with a role, a protocol (configured, or detected among those
  * allowed), the session that protocol needs, and the application's view of what arrived.
  *
- *     static omni_port_t rcin;
+ *     static omni_full_port_t rcin;                                  // board_rcin_hw.user = &rcin.port
  *     omni_port_config_t cfg = omni_port_defaults(OMNI_ROLE_RC_INPUT);
  *     omni_port_init(&rcin, &board_rcin_hw, &cfg, now_ms);          // validates; no output yet
  *     ...
  *     void USART6_IRQHandler(void) { omni_stm32_uart_irq(6); }      // the HAL feeds the port
  *     ...
- *     omni_port_poll(&rcin, now_ms);                                 // often: 1 kHz or more
+ *     omni_port_poll(&rcin.port, now_ms);                            // often: 1 kHz or more
  *     omni_event_t ev;
- *     while (omni_port_event(&rcin, &ev)) { ... }
+ *     while (omni_port_event(&rcin.port, &ev)) { ... }
  *
  * Interrupt handlers call omni_port_rx_byte(), omni_port_rx_edge() and omni_port_tx_done(); all
  * else runs in one thread (the one calling omni_port_poll()).  The port answers buses
@@ -135,9 +135,75 @@ typedef struct {
     uint32_t edge_overruns;
 } omni_port_status_t;
 
+/* A port's storage is in two parts: omni_port_t, which every port has and every function takes, and
+ * the state its use needs, one of the two below.  Their fields are the port layer's own; declare
+ * one of the types that hold both, omni_full_port_t or omni_output_port_t. */
+
+/* A port that listens (RC input, consumer, sensor, observer) or sends on a UART. */
+typedef struct {
+    union {
+        struct {
+            uint8_t byte[OMNI_RX_RING];
+            uint8_t flags[OMNI_RX_RING];
+        } rx;
+        struct {
+            uint32_t ticks[OMNI_EDGE_RING];
+            uint8_t meta[OMNI_EDGE_RING];
+        } edge;
+    } ring;
+    omni_detect_t det;
+    /* channels: the latest value of each slot and when it came */
+    omni_channels_t ch;
+    uint32_t ch_ms[OMNI_MAX_CHANNELS];
+    uint32_t ch_seq;
+    uint32_t heard_ms;         /* the last valid frame of any kind */
+#if OMNI_SRXL2
+    uint8_t srxl2_on;
+    uint8_t srxl2_master;      /* as last reported */
+#endif
+#if OMNI_SRXL2 || OMNI_IBUS
+    union {
+#if OMNI_SRXL2
+        omni_srxl2_session_t srxl2;
+#endif
+#if OMNI_IBUS
+        omni_ibus_sensors_t ibus;
+#endif
+    } sess;
+#endif
+    uint8_t tx[OMNI_TX_BUFFER];
+} omni_port_in_t;
+
+/* A timer output: PWM, OneShot125, DShot or 4PM. */
+#define OMNI_REPLY_RING 32             /* a power of two: one bidirectional reply is up to 22 edges */
+typedef struct {
+    union {
+#if OMNI_DSHOT
+        struct {
+            omni_dshot_timing_t timing;
+            omni_edt_t edt;
+            uint16_t compare[17];
+        } dshot;
+#endif
+#if OMNI_FOURPM
+        struct {
+            omni_fourpm_timing_t timing;
+            uint32_t intervals[OMNI_FOURPM_MAX_INTERVALS];
+        } fourpm;
+#endif
+        uint8_t none;
+    } proto;
+    struct {
+        uint32_t ticks[OMNI_REPLY_RING];
+        uint8_t meta[OMNI_REPLY_RING];
+    } edge;
+} omni_port_out_t;
+
 typedef struct omni_port {
     const omni_port_hw_t* hw;
     omni_port_config_t cfg;
+    omni_port_in_t* in;        /* one of these two, by what the port is configured as */
+    omni_port_out_t* out;
     uint8_t caps;
     uint8_t started;
     volatile uint8_t listen;   /* OMNI_LISTEN_* applied to the hardware (read by RX ISRs) */
@@ -158,72 +224,41 @@ typedef struct omni_port {
     uint8_t edge_overflow;     /* edges were dropped; the last one is kept to time the next from */
     uint8_t edge_drop_level, edge_drop_flags;
     uint32_t edge_drop_ticks;
-    uint32_t edge_ms;          /* when the poll last took an edge */
-    union {
-        struct {
-            uint8_t byte[OMNI_RX_RING];
-            uint8_t flags[OMNI_RX_RING];
-        } rx;
-        omni_edge_t edges[OMNI_EDGE_RING];
-    } ring;
+    uint32_t* edge_ticks;      /* the edge ring, in the state below ... */
+    uint8_t* edge_meta;        /* ... level, and flags << 1 */
+    uint16_t edge_mask;
+    uint16_t edge_seen;        /* edge_head as the poll last saw it, and when it last had moved */
+    uint32_t edge_ms;
     /* events to the application */
     uint8_t ev_head, ev_tail;
     uint32_t ev_lost;
     omni_event_t events[OMNI_EVENT_QUEUE];
-    /* Mode-specific state: timer-output ports (actuators and 4PM sources) never run detection,
-     * channels, SRXL2/iBUS sessions or UART TX. */
-    union {
-        struct {
-            omni_detect_t det;
-            /* channels: the latest value of each slot and when it came */
-            omni_channels_t ch;
-            uint32_t ch_ms[OMNI_MAX_CHANNELS];
-            uint32_t ch_seq;
-            uint32_t heard_ms;         /* the last valid frame of any kind */
-#if OMNI_SRXL2
-            uint8_t srxl2_on;
-            uint8_t srxl2_master;      /* as last reported */
-#endif
-#if OMNI_SRXL2 || OMNI_IBUS
-            union {
-#if OMNI_SRXL2
-                omni_srxl2_session_t srxl2;
-#endif
-#if OMNI_IBUS
-                omni_ibus_sensors_t ibus;
-#endif
-            } sess;
-#endif
-            uint8_t tx[OMNI_TX_BUFFER];
-        } rx;
-#if OMNI_DSHOT || OMNI_FOURPM
-        struct {
-            union {
-#if OMNI_DSHOT
-                struct {
-                    omni_dshot_timing_t timing;
-                    omni_edt_t edt;
-                    uint16_t compare[17];
-                } dshot;
-#endif
-#if OMNI_FOURPM
-                struct {
-                    omni_fourpm_timing_t timing;
-                    uint32_t intervals[OMNI_FOURPM_MAX_INTERVALS];
-                } fourpm;
-#endif
-            } proto;
-            omni_edge_t reply[24];
-            uint8_t reply_n;
-        } out;
-#endif
-    } m;
 } omni_port_t;
 
+/* A port for any role.  Everything but omni_port_init() takes &x.port, and so do the hardware's
+ * user field and the interrupt handlers. */
+typedef struct {
+    omni_port_t port;          /* first: &x and &x.port are one address */
+    union {
+        omni_port_in_t in;
+        omni_port_out_t out;
+    } m;
+} omni_full_port_t;
+
+/* A port that only drives a timer output: an actuator (a motor or a servo) or a 4PM source.  Well
+ * under half the size, and used the same way. */
+typedef struct {
+    omni_port_t port;
+    omni_port_out_t out;
+} omni_output_port_t;
+
 /* Validate the configuration against the hardware and set the port up.  Outputs (actuator, source)
- * and a configured protocol's listening start here; detection starts at the first omni_port_poll().  OMNI_E_UNSUPPORTED when the role
- * cannot use the protocol or the wiring cannot carry it, OMNI_E_ARGUMENT for a bad configuration. */
-int omni_port_init(omni_port_t* p, const omni_port_hw_t* hw, const omni_port_config_t* cfg, uint32_t now_ms);
+ * and a configured protocol's listening start here; detection starts at the first omni_port_poll().
+ * OMNI_E_UNSUPPORTED when the role cannot use the protocol or the wiring cannot carry it,
+ * OMNI_E_ARGUMENT for a bad configuration, or one an omni_output_port_t has no state for. */
+int omni_port_init(omni_full_port_t* p, const omni_port_hw_t* hw, const omni_port_config_t* cfg, uint32_t now_ms);
+int omni_output_port_init(omni_output_port_t* p, const omni_port_hw_t* hw, const omni_port_config_t* cfg,
+                          uint32_t now_ms);
 void omni_port_stop(omni_port_t* p);
 
 /* A set of ports may not share pins, USARTs, timer channels or DMA routes, and ports on one timer

@@ -7,12 +7,18 @@
 
 #define PORTS 4
 
-static omni_port_t ports[PORTS];
+/* Either type of port: both begin with the omni_port_t that everything but the set-up takes. */
+static union {
+    omni_port_t port;
+    omni_full_port_t full;
+    omni_output_port_t output;
+} ports[PORTS];
 static omni_port_hw_t hws[PORTS];
 
-size_t t_sizeof_port(void) { return sizeof(omni_port_t); }
+size_t t_sizeof_port(void) { return sizeof(omni_full_port_t); }
 
-int t_init(int i, const uint32_t hw[8], const uint32_t cfg[15], uint32_t now)
+/* cfg[15]: use the storage of an output port */
+int t_init(int i, const uint32_t hw[8], const uint32_t cfg[16], uint32_t now)
 {
     omni_port_hw_t* h = &hws[i];
     memset(h, 0, sizeof *h);
@@ -41,13 +47,14 @@ int t_init(int i, const uint32_t hw[8], const uint32_t cfg[15], uint32_t now)
         c.dshot_one = (uint16_t)cfg[13];
     }
     c.fourpm_scale = (uint8_t)cfg[14];
-    return omni_port_init(&ports[i], h, &c, now);
+    memset(&ports[i], 0xA5, sizeof ports[i]);
+    return cfg[15] ? omni_output_port_init(&ports[i].output, h, &c, now) : omni_port_init(&ports[i].full, h, &c, now);
 }
 
 int t_check(int n, uint32_t* culprit)
 {
     omni_port_t* list[PORTS];
-    for (int i = 0; i < n; i++) list[i] = &ports[i];
+    for (int i = 0; i < n; i++) list[i] = &ports[i].port;
     unsigned c = 0;
     const int r = omni_ports_check(list, (unsigned)n, &c);
     *culprit = c;
@@ -56,20 +63,20 @@ int t_check(int n, uint32_t* culprit)
 
 void t_rx(int i, const uint8_t* data, int n, uint8_t first_flags)
 {
-    for (int k = 0; k < n; k++) omni_port_rx_byte(&ports[i], data[k], k == 0 ? first_flags : 0U);
+    for (int k = 0; k < n; k++) omni_port_rx_byte(&ports[i].port, data[k], k == 0 ? first_flags : 0U);
 }
 
-void t_edge(int i, uint32_t ticks, uint8_t level, uint8_t flags) { omni_port_rx_edge(&ports[i], ticks, level, flags); }
-void t_tx_done(int i) { omni_port_tx_done(&ports[i]); }
-void t_poll(int i, uint32_t now) { omni_port_poll(&ports[i], now); }
-void t_stop(int i) { omni_port_stop(&ports[i]); }
-void t_redetect(int i, uint32_t now) { omni_port_redetect(&ports[i], now); }
+void t_edge(int i, uint32_t ticks, uint8_t level, uint8_t flags) { omni_port_rx_edge(&ports[i].port, ticks, level, flags); }
+void t_tx_done(int i) { omni_port_tx_done(&ports[i].port); }
+void t_poll(int i, uint32_t now) { omni_port_poll(&ports[i].port, now); }
+void t_stop(int i) { omni_port_stop(&ports[i].port); }
+void t_redetect(int i, uint32_t now) { omni_port_redetect(&ports[i].port, now); }
 
 /* type, protocol, time, then up to 6 values by type */
 int t_event(int i, int32_t out[9])
 {
     omni_event_t e;
-    if (!omni_port_event(&ports[i], &e)) return 0;
+    if (!omni_port_event(&ports[i].port, &e)) return 0;
     memset(out, 0, 9 * sizeof(int32_t));
     out[0] = e.type;
     out[1] = e.protocol;
@@ -158,7 +165,7 @@ int t_event(int i, int32_t out[9])
 /* detection, protocol, link, failsafe, frame_lost, baud, dshot_rate, frames, rx_overruns, edge_overruns */
 void t_status(int i, uint32_t out[10])
 {
-    const omni_port_status_t* s = omni_port_status(&ports[i]);
+    const omni_port_status_t* s = omni_port_status(&ports[i].port);
     out[0] = s->detection;
     out[1] = s->protocol;
     out[2] = s->link;
@@ -176,7 +183,7 @@ uint32_t t_channels(int i, uint16_t values[32], uint32_t meta[6])
 {
     omni_channels_t ch;
     uint32_t seq;
-    omni_port_channels(&ports[i], &ch, &seq);
+    omni_port_channels(&ports[i].port, &ch, &seq);
     memset(values, 0, 32 * sizeof(uint16_t));
     memcpy(values, ch.value, sizeof ch.value);
     meta[0] = ch.encoding;
@@ -188,27 +195,27 @@ uint32_t t_channels(int i, uint16_t values[32], uint32_t meta[6])
     return ch.present;
 }
 
-uint32_t t_age(int i, uint8_t slot, uint32_t now) { return omni_port_channel_age(&ports[i], slot, now); }
-int t_pulse(int i, uint32_t ns) { return omni_port_pulse(&ports[i], ns); }
-int t_dshot(int i, uint16_t value, int telemetry, uint32_t now) { return omni_port_dshot(&ports[i], value, telemetry != 0, now); }
+uint32_t t_age(int i, uint8_t slot, uint32_t now) { return omni_port_channel_age(&ports[i].port, slot, now); }
+int t_pulse(int i, uint32_t ns) { return omni_port_pulse(&ports[i].port, ns); }
+int t_dshot(int i, uint16_t value, int telemetry, uint32_t now) { return omni_port_dshot(&ports[i].port, value, telemetry != 0, now); }
 int t_fourpm(int i, uint8_t mode, uint8_t dir, uint8_t seq, uint16_t value, uint32_t now)
 {
     const omni_fourpm_cmd_t cmd = {mode, dir, seq, value};
-    return omni_port_fourpm(&ports[i], &cmd, now);
+    return omni_port_fourpm(&ports[i].port, &cmd, now);
 }
 int t_fourpm_telem(int i, uint8_t fault, uint8_t aux_id, uint8_t aux_val, uint16_t period_code)
 {
     const omni_fourpm_telem_t telem = {fault, aux_id, aux_val, period_code, 0};
-    return omni_port_fourpm_telem(&ports[i], &telem);
+    return omni_port_fourpm_telem(&ports[i].port, &telem);
 }
-int t_send_channels(int i, const uint16_t* v, uint8_t n, uint8_t flags) { return omni_port_send_channels(&ports[i], v, n, flags); }
-int t_send(int i, const uint8_t* d, uint16_t n) { return omni_port_send(&ports[i], d, n); }
-void t_srxl2_telemetry(int i, const uint8_t d[16]) { omni_port_srxl2_telemetry(&ports[i], d); }
-void t_esc_requested(int i, uint8_t esc, uint32_t now) { omni_port_esc_requested(&ports[i], esc, now); }
+int t_send_channels(int i, const uint16_t* v, uint8_t n, uint8_t flags) { return omni_port_send_channels(&ports[i].port, v, n, flags); }
+int t_send(int i, const uint8_t* d, uint16_t n) { return omni_port_send(&ports[i].port, d, n); }
+void t_srxl2_telemetry(int i, const uint8_t d[16]) { omni_port_srxl2_telemetry(&ports[i].port, d); }
+void t_esc_requested(int i, uint8_t esc, uint32_t now) { omni_port_esc_requested(&ports[i].port, esc, now); }
 
 void t_ibus_sensor(int i, uint8_t index, uint8_t type, uint8_t size, uint32_t value)
 {
-    omni_ibus_sensors_t* s = omni_port_ibus_sensors(&ports[i]);
+    omni_ibus_sensors_t* s = omni_port_ibus_sensors(&ports[i].port);
     if (!s) return;
     s->sensors[index].type = type;
     s->sensors[index].size = size;
@@ -216,7 +223,7 @@ void t_ibus_sensor(int i, uint8_t index, uint8_t type, uint8_t size, uint32_t va
     if (index + 1U > s->count) s->count = (uint8_t)(index + 1U);
 }
 
-int t_has_ibus_sensors(int i) { return omni_port_ibus_sensors(&ports[i]) != 0; }
+int t_has_ibus_sensors(int i) { return omni_port_ibus_sensors(&ports[i].port) != 0; }
 
 /* ---- Codecs -------------------------------------------------------------------------------- */
 
