@@ -546,6 +546,27 @@ static void channel_output(tim_state_t* t, uint8_t n)
     c->state = C_IDLE;
 }
 
+static void dma_stop(uint8_t route)
+{
+    const uint32_t d = dma_base(route), s = dma_stream(route);
+    R(d, DMA_SCR(s)) = 0;
+    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
+    }
+    dma_clear(route);
+}
+
+/* Words between the route's buffer and channel n's compare register, on its request. */
+static void dma_start(const tim_state_t* t, uint8_t n, uint8_t route, uint32_t words, uint32_t cr)
+{
+    const uint32_t d = dma_base(route), s = dma_stream(route);
+    dma_stop(route);
+    REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = DMAMUX_TIM_CH(route_timer[ROUTE(route)], n);
+    R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (n - 1U);
+    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)dma_buf[ROUTE(route)];
+    R(d, DMA_SNDTR(s)) = words;
+    R(d, DMA_SCR(s)) = DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH | DMA_SCR_EN | cr;
+}
+
 int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inverted, omni_clock_t* clock)
 {
     unit_t u;
@@ -613,20 +634,10 @@ int omni_hal_waveform_send(const omni_port_hw_t* hw, const uint16_t* compare, ui
         for (uintptr_t a = (uintptr_t)buf & ~(uintptr_t)31U; a < (uintptr_t)(buf + n); a += 32U) SCB_DCCMVAC = (uint32_t)a;
         __asm__ volatile("dsb" ::: "memory");
     }
-    const uint32_t d = dma_base(route), s = dma_stream(route);
-    R(d, DMA_SCR(s)) = 0;
-    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
-    }
-    dma_clear(route);
-    REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = DMAMUX_TIM_CH(hw->timer, hw->channel);
-    R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (hw->channel - 1U);
-    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)buf;
-    R(d, DMA_SNDTR(s)) = n;
     c->then_capture = then_capture;
     c->state = C_SENDING;
     /* Each compare event loads the next period's width: an idle period, the bits, idle again. */
-    R(d, DMA_SCR(s)) = DMA_SCR_DIR_M2P | DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH |
-                       DMA_SCR_TCIE | DMA_SCR_TEIE | DMA_SCR_EN;
+    dma_start(t, hw->channel, route, n, DMA_SCR_DIR_M2P | DMA_SCR_TCIE | DMA_SCR_TEIE);
     R(t->base, TIM_DIER) |= TIM_DIER_CC1DE << (hw->channel - 1U);
     return OMNI_OK;
 }
@@ -702,23 +713,12 @@ static void edge_tx_finished_locked(tim_state_t* t, uint8_t n, uint32_t primask)
     R(t->base, TIM_CCER) &= ~(0xFU << ccer_shift(n));
     R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (n - 1U));
     if (c->reply_edges != 0U) {
-        const uint8_t route = c->route;
-        const uint32_t d = dma_base(route), s = dma_stream(route);
         /* Input capture on TIx, 2-sample filter at f_tim, both edges, deterministic NDTR. */
         *ccmr(t->base, n) = (*ccmr(t->base, n) & ~(0xFFU << ccmr_shift(n))) |
                             ((TIM_CCMR1_CC1S_0 | (1U << TIM_CCMR1_IC1F_POS)) << ccmr_shift(n));
         R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (n - 1U));
         c->level = pin_read(c->pin);
-        R(d, DMA_SCR(s)) = 0;
-        while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
-        }
-        dma_clear(route);
-        REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = DMAMUX_TIM_CH(route_timer[ROUTE(route)], n);
-        R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (n - 1U);
-        R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)dma_buf[ROUTE(route)];
-        R(d, DMA_SNDTR(s)) = c->reply_edges;
-        R(d, DMA_SCR(s)) = DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH |
-                           DMA_SCR_TCIE | DMA_SCR_TEIE | DMA_SCR_EN;
+        dma_start(t, n, c->route, c->reply_edges, DMA_SCR_TCIE | DMA_SCR_TEIE);
         R(t->base, TIM_DIER) |= TIM_DIER_CC1DE << (n - 1U);
         R(t->base, TIM_CCER) |= (TIM_CCER_CC1E | TIM_CCER_CC1P | TIM_CCER_CC1NP) << ccer_shift(n);
         c->state = C_EDGE_REPLY;
@@ -793,11 +793,8 @@ int omni_hal_edges_send(const omni_port_hw_t* hw, const uint32_t* intervals, uin
     if (got != 0U && got == expect) edge_reply_deliver(c, got, lost);
 
     const uint8_t route = c->route;
-    const uint32_t d = dma_base(route), s = dma_stream(route);
     uint32_t* buf = dma_buf[ROUTE(route)];
-    R(d, DMA_SCR(s)) = 0;
-    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
-    }
+    dma_stop(route);
 
     primask = irq_off();
     uint32_t ts = (R(t->base, TIM_CNT) + t->lead_ticks) & mask;
@@ -823,15 +820,9 @@ int omni_hal_edges_send(const omni_port_hw_t* hw, const uint32_t* intervals, uin
     R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (ch - 1U));
     *ccmr(t->base, ch) = (*ccmr(t->base, ch) & ~(0xFFU << ccmr_shift(ch))) |
                          (TIM_CCMR1_OC1M_TOGGLE << ccmr_shift(ch));
-    dma_clear(route);
-    REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = DMAMUX_TIM_CH(hw->timer, ch);
-    R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (ch - 1U);
-    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)buf;
-    R(d, DMA_SNDTR(s)) = n;
     c->reply_edges = reply_edges;
     c->state = C_EDGE_SEND;
-    R(d, DMA_SCR(s)) = DMA_SCR_DIR_M2P | DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH |
-                       DMA_SCR_TCIE | DMA_SCR_TEIE | DMA_SCR_EN;
+    dma_start(t, ch, route, n, DMA_SCR_DIR_M2P | DMA_SCR_TCIE | DMA_SCR_TEIE);
     R(t->base, TIM_DIER) |= TIM_DIER_CC1DE << (ch - 1U);
     irq_restore(primask);
     return OMNI_OK;
@@ -842,13 +833,7 @@ void omni_hal_edges_stop(const omni_port_hw_t* hw)
     if (hw->timer >= MAX_TIMER || hw->channel < 1U || hw->channel > 4U) return;
     const uint32_t primask = irq_off();
     const channel_t* c = &timer_state(hw->timer)->ch[hw->channel - 1U];
-    if (c->route != 0U) {
-        const uint32_t d = dma_base(c->route), s = dma_stream(c->route);
-        R(d, DMA_SCR(s)) = 0;
-        while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
-        }
-        dma_clear(c->route);
-    }
+    if (c->route != 0U) dma_stop(c->route);
     timer_release(hw);
     irq_restore(primask);
 }
@@ -927,15 +912,7 @@ static void reply_capture(tim_state_t* t, uint8_t n)
                         ((TIM_CCMR1_CC1S_0 | (1U << TIM_CCMR1_IC1F_POS)) << ccmr_shift(n));
     R(t->base, TIM_SR) = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << (n - 1U));
     c->level = pin_read(c->pin);           /* idle, before the reply's first edge */
-    const uint32_t d = dma_base(route), s = dma_stream(route);
-    R(d, DMA_SCR(s)) = 0;
-    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
-    }
-    dma_clear(route);
-    R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (n - 1U);
-    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)dma_buf[ROUTE(route)];
-    R(d, DMA_SNDTR(s)) = REPLY_EDGES;
-    R(d, DMA_SCR(s)) = DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH | DMA_SCR_EN;   /* to memory */
+    dma_start(t, n, route, REPLY_EDGES, 0U);   /* to memory */
     R(t->base, TIM_CCER) |= (TIM_CCER_CC1E | TIM_CCER_CC1P | TIM_CCER_CC1NP) << ccer_shift(n);
     R(t->base, TIM_DIER) |= TIM_DIER_CC1DE << (n - 1U);
     c->state = C_REPLY;
@@ -1331,20 +1308,11 @@ static void onewire_cache(bool invalidate)
     __asm__ volatile("dsb" ::: "memory");
 }
 
-static void onewire_dma_stop(uint8_t route)
-{
-    const uint32_t d = dma_base(route), s = dma_stream(route);
-    R(d, DMA_SCR(s)) = 0;
-    while (R(d, DMA_SCR(s)) & DMA_SCR_EN) {
-    }
-    dma_clear(route);
-}
-
 /* n bytes between onewire_buf and the USART's data register, by the request given. */
 static void onewire_dma_start(uint8_t route, uint32_t request, uint32_t data_reg, uint16_t n, bool to_usart)
 {
     const uint32_t d = dma_base(route), s = dma_stream(route);
-    onewire_dma_stop(route);
+    dma_stop(route);
     REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = request;
     R(d, DMA_SPAR(s)) = data_reg;
     R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)onewire_buf;
@@ -1423,7 +1391,7 @@ static int usart_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t
             OMNI_STM32_ONEWIRE_WAIT();
         }
 #if OMNI_FAMILY == OMNI_FAMILY_H7
-        if (dma_tx) onewire_dma_stop(route);
+        if (dma_tx) dma_stop(route);
 #endif
         R(b, CR3) = USART_CR3_HDSEL;
     }
@@ -1464,7 +1432,7 @@ static int usart_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t
         R(b, CR1) = UE | USART_CR1_TE;        /* receiver off */
 #if OMNI_FAMILY == OMNI_FAMILY_H7
         if (dma_rx) {
-            onewire_dma_stop(route);
+            dma_stop(route);
             onewire_cache(true);
             for (uint16_t i = 0; i < got; i++) rx[i] = onewire_buf[i];
         }
@@ -1747,7 +1715,7 @@ int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_
     }
 #if OMNI_FAMILY == OMNI_FAMILY_H7
     if (route != 0U) {
-        onewire_dma_stop(route);
+        dma_stop(route);
         R(b, CR3) = 0;
         onewire_cache(true);
         for (uint16_t i = 0; i < got; i++) rx[i] = onewire_buf[i];
