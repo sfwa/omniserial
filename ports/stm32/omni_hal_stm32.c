@@ -967,9 +967,8 @@ static void frames_ended(tim_state_t* t)
         if (c->state == C_SENDING) sending = true;
         if (c->state == C_IDLE && c->then_capture) reply = true;
     }
-    if (sending) return;
-    R(t->base, TIM_DIER) &= ~TIM_DIER_UIE;
-    if (!reply) return;
+    R(t->base, TIM_DIER) &= ~TIM_DIER_UIE;   /* the last channel to finish turns it on again */
+    if (sending || !reply) return;
     /* Every channel wanting a reply listens for one window, counted from 0 so the edges' counter
      * values are their times since the frame ended; its update hands them over. */
     R(t->base, TIM_CR1) = 0;
