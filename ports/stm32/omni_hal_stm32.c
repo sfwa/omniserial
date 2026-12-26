@@ -1331,7 +1331,8 @@ static void onewire_dma_start(uint8_t route, uint32_t request, uint32_t data_reg
     R(d, DMA_SPAR(s)) = data_reg;
     R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)onewire_buf;
     R(d, DMA_SNDTR(s)) = n;
-    R(d, DMA_SCR(s)) = (to_usart ? DMA_SCR_DIR_M2P : 0U) | DMA_SCR_MINC | DMA_SCR_PL_VERY_HIGH | DMA_SCR_EN;
+    R(d, DMA_SCR(s)) = (to_usart ? DMA_SCR_DIR_M2P : 0U) | DMA_SCR_TRBUFF | DMA_SCR_MINC | DMA_SCR_PL_VERY_HIGH |
+                       DMA_SCR_EN;
 }
 #endif
 
