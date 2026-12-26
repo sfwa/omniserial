@@ -51,7 +51,7 @@ static void resync(omni_sbus_parser_t* p)
 {
     uint8_t i = 1;
     while (i < p->n && p->buf[i] != 0x0FU) i++;
-    OMNI_COUNT(p->diag.resyncs);
+    OMNI_DIAG(p, resyncs);
     omni_shift(p->buf, i, (size_t)(p->n - i));
     p->n = (uint8_t)(p->n - i);
 }
@@ -60,31 +60,31 @@ bool omni_sbus_parse(omni_sbus_parser_t* p, uint8_t byte, uint8_t flags, omni_sb
 {
     if (flags & (OMNI_RX_IDLE | OMNI_RX_OVERRUN | OMNI_RX_RESTART)) {
         /* SBUS frames are sent whole: a gap, lost bytes or a new configuration ends one. */
-        if (p->n && (flags & OMNI_RX_IDLE)) OMNI_COUNT(p->diag.framing_errors);
-        else if (p->n) OMNI_COUNT(p->diag.discontinuities);
-        if (flags & OMNI_RX_OVERRUN) OMNI_COUNT(p->diag.overruns);
+        if (p->n && (flags & OMNI_RX_IDLE)) OMNI_DIAG(p, framing_errors);
+        else if (p->n) OMNI_DIAG(p, discontinuities);
+        if (flags & OMNI_RX_OVERRUN) OMNI_DIAG(p, overruns);
         p->n = 0;
         p->damaged = 0;
     }
     if (p->n == 0U && byte != 0x0FU) {
-        OMNI_COUNT(p->diag.resyncs);
+        OMNI_DIAG(p, resyncs);
         return false;
     }
     if (flags & OMNI_RX_ERRORS) p->damaged = 1;
     p->buf[p->n++] = byte;
     if (p->n < OMNI_SBUS_SIZE) return false;
     if (p->damaged) {
-        OMNI_COUNT(p->diag.framing_errors);
+        OMNI_DIAG(p, framing_errors);
         p->n = 0;
         p->damaged = 0;
         return false;
     }
     if (omni_sbus_decode(p->buf, out) == OMNI_OK) {
-        OMNI_COUNT(p->diag.frames);
+        OMNI_DIAG(p, frames);
         p->n = 0;
         return true;
     }
-    OMNI_COUNT(p->diag.framing_errors);
+    OMNI_DIAG(p, framing_errors);
     resync(p);
     return false;
 }

@@ -219,6 +219,114 @@ class Detection(unittest.TestCase):
             p.poll(ms)
         self.assertNotEqual(p.status()['detection'], omni.IDENTIFIED)
 
+    def test_fast_polling_keeps_frames_whole(self):
+        """Polled every 2 us, a DShot150 frame (107 us) has polls that find nothing, some just after
+        a tick."""
+        p = self.rc_input(role=omni.ROLE_CONSUMER, protocol=omni.DSHOT)
+        p.poll(0)
+        hz = p.timer_state()['capture_min_hz']
+        edges = [e for k in range(10) for e in
+                 omni.dshot_edges(omni.dshot_frame(48 + k), 150, start_ns=(4 * k + 1) * 1000000 - 10000 * k)]
+        got, i = [], 0
+        for t in range(0, 42000000, 2000):
+            while i < len(edges) and edges[i][0] <= t:
+                p.edge(edges[i][0] * hz // 1000000000, edges[i][1])
+                i += 1
+            p.poll(t // 1000000)
+            got += [e[3] for e in p.events() if e[0] == omni.EV_DSHOT]
+        # The first only marks a gap: a frame is taken once the line has been seen idle.
+        self.assertEqual(got, [49 + k for k in range(9)])
+
+    def test_link_follows_the_channels(self):
+        """A CRSF receiver that has lost its transmitter stops sending channels but not link
+        statistics."""
+        stats = omni.crsf_frame(0x14, bytes([120, 0, 0, 0xF6, 0, 2, 3, 70, 0, 5]))
+        for redetect in (0, 1):
+            omni.reset()
+            p = self.rc_input(redetect=redetect)
+            line = Line(p, baud=420000, **PLAIN)
+            for t in range(3, 1000, 4):
+                line.send(t * 1000000, omni.crsf_channels([992] * 16))
+            for t in range(1000, 2000, 100):
+                line.send(t * 1000000, stats)
+            evs = run_line(p, line, 2000)
+            self.assertEqual([e[3] for e in evs if e[0] == omni.EV_LINK], [1, 0])
+            self.assertEqual(len([e for e in evs if e[0] == omni.EV_CRSF_LINK and e[2] > 1000]), 10)
+            # The statistics count as frames, and still say what the receiver is.
+            s = p.status()
+            self.assertEqual((s['link'], s['detection'], s['protocol']),
+                             (omni.LINK_LOST, omni.IDENTIFIED, omni.CRSF))
+            self.assertGreaterEqual(s['frames'], 10)
+            for ms in range(2000, 2300):                               # silence: detect again if set to
+                p.poll(ms)
+            self.assertEqual(p.status()['detection'], omni.UNKNOWN if redetect else omni.IDENTIFIED)
+
+    def test_stray_pulses_are_not_channels(self):
+        """PWM and PPM frames carry no check: stray edges can look like one, and must not reach the
+        application as stick positions."""
+        import random
+        rng = random.Random(7)
+        signals = [[(5000000, 0), (12000000, 1), (13500000, 0), (40000000, 1), (41400000, 0)]]
+        for mean_us in (100, 300, 1000, 3000, 10000) * 3:              # a floating pin
+            edges, t, level = [], 0, 1
+            while t < 1000000000:
+                t += int(rng.expovariate(1 / (mean_us * 1000.0)))
+                level ^= 1
+                edges.append((t, level))
+            signals.append(edges)
+        for k, edges in enumerate(signals):
+            omni.reset()
+            p = self.rc_input()
+            line = Line(p)
+            line.edges(edges)
+            evs = run_line(p, line, 1000)
+            self.assertFalse({omni.EV_CHANNELS, omni.EV_PULSE, omni.EV_LINK} & set(ev_types(evs)), k)
+            self.assertEqual((p.channels()[0], p.status()['link']), (0, omni.LINK_NONE), k)
+
+    def test_unchecked_protocols_wait_for_identification(self):
+        def pwm(line):
+            line.edges([e for k in range(60) for e in ((k * 20000000 + 1000, 1), (k * 20000000 + 1501000, 0))])
+
+        def ppm(line):
+            t = 1000
+            for _ in range(60):
+                for w in [1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 10900]:
+                    line.edges([(t, 0), (t + 300000, 1)])
+                    t += w * 1000
+
+        def dsm(line):
+            line.baud = 115200
+            for k in range(100):
+                line.send(k * 11000000, omni.dsm_frame([(i, 1024) for i in range(7)]))
+
+        for name, proto in ((pwm, omni.PWM), (ppm, omni.PPM), (dsm, omni.DSM)):
+            omni.reset()
+            p = self.rc_input()
+            line = Line(p, **PLAIN)
+            name(line)
+            evs = run_line(p, line, 1100)
+            self.assertIn(omni.EV_CHANNELS, ev_types(evs), proto)
+            identified = [e[2] for e in evs if e[0] == omni.EV_DETECTION and e[3:5] == (omni.IDENTIFIED, proto)][0]
+            for e in evs:
+                if e[0] in (omni.EV_CHANNELS, omni.EV_PULSE, omni.EV_LINK):
+                    self.assertGreaterEqual(e[2], identified, proto)
+                    self.assertEqual(e[1], proto)
+
+    def test_pwm_needs_a_steady_period(self):
+        """Pulses of the right width at any spacing are not PWM; an analogue receiver's jitter is."""
+        import random
+        rng = random.Random(5)
+        for jitter, expect in ((0.5, omni.LINK_NONE), (0.02, omni.LINK_UP)):
+            omni.reset()
+            p = self.rc_input()
+            line = Line(p)
+            t = 1000000.0
+            while t < 1900000000:
+                line.edges([(int(t), 1), (int(t) + 1500000, 0)])
+                t += 20000000 * (1 + rng.uniform(-jitter, jitter))
+            run_line(p, line, 1900)
+            self.assertEqual(p.status()['link'], expect, jitter)
+
     def test_link_lost_keeps_identity(self):
         p = self.rc_input()
         line = Line(p, **SBUS_LINE)
@@ -343,6 +451,39 @@ class Srxl2(unittest.TestCase):
         # Master silent: back to 115200 after 50 ms.
         p.tx_done()
         for ms in range(16, 90):
+            p.poll(ms)
+        self.assertEqual(p.uart()['baud'], 115200)
+
+    def test_session_event_once_per_change(self):
+        """One event as a master joins and one as the rate changes, not one per telemetry reply."""
+        p = self.single_wire(protocol=omni.SRXL2, srxl2_policy=omni.SRXL2_DEVICE, srxl2_id=0x31)
+        evs = []
+
+        def heard(ms, data):
+            p.rx(data, omni.RX_IDLE)
+            p.poll(ms)
+            p.tx_done()
+            evs.extend(p.events())
+
+        p.poll(1)
+        heard(2, omni.srxl2_handshake(0x10, 0x31))
+        for k in range(3):
+            heard(4 + 3 * k, omni.srxl2_channels([32768] * 4, 0xF, reply_id=0x31))
+        heard(13, omni.srxl2_handshake(0x10, 0xFF, baud=1))
+        for k in range(3):
+            heard(16 + 3 * k, omni.srxl2_channels([32768] * 4, 0xF, reply_id=0x31))
+        self.assertEqual([e[3:5] for e in evs if e[0] == omni.EV_SRXL2], [(0x10, 115200), (0x10, 400000)])
+
+    def test_redetect_drops_a_waiting_rate_change(self):
+        p = self.single_wire(protocol=omni.SRXL2, srxl2_policy=omni.SRXL2_DEVICE, srxl2_id=0x31)
+        p.poll(1)
+        p.rx(omni.srxl2_handshake(0x10, 0x31), omni.RX_IDLE)
+        p.poll(2)                                                      # answered: a send in flight
+        p.rx(omni.srxl2_handshake(0x10, 0xFF, baud=1), omni.RX_IDLE)
+        p.poll(3)                                                      # 400000 once it has gone
+        self.assertEqual(p.uart()['baud'], 115200)
+        p.L.t_redetect(0, 4)
+        for ms in range(5, 20):
             p.poll(ms)
         self.assertEqual(p.uart()['baud'], 115200)
 
@@ -515,7 +656,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual((t['inverted'], t['then_capture']), (1, 1))
         reply(0x2A5, 1)                                  # eRPM period 0x0A5 << 1
         p.poll(2)
-        p.poll(3)
+        p.poll(4)                                        # quiet for a whole millisecond
         tele = [e for e in p.events() if e[0] == omni.EV_DSHOT_TELEM]
         self.assertEqual(tele[-1][3:5], (0, 0xA5 << 1))
         # EDT: enable six times, the ESC answers with its version.
@@ -523,7 +664,7 @@ class Outputs(unittest.TestCase):
             self.assertEqual(p.L.t_dshot(0, 13, 1, 10 + k), omni.OK)
         reply(0xE02, 20)
         p.poll(21)
-        p.poll(22)
+        p.poll(23)
         evs = p.events()
         edts = [e for e in evs if e[0] == omni.EV_EDT]
         self.assertEqual(edts[-1][3:5], (omni.EDT_ON, 2))
@@ -531,9 +672,38 @@ class Outputs(unittest.TestCase):
         p.L.t_dshot(0, 48, 0, 30)
         reply(0x22D, 30)
         p.poll(31)
-        p.poll(32)
+        p.poll(33)
         tele = [e for e in p.events() if e[0] == omni.EV_DSHOT_TELEM]
         self.assertEqual(tele[-1][3:5], (1, 0x2D))
+        self.assertEqual(p.status()['frames'], 3)
+
+    def test_reply_handed_over_inside_the_next_send(self):
+        """What ports/stm32 does when a send comes before its reply window has closed."""
+        p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT_BIDIR, rate=300, dma=1)
+        edges = omni.dshot_reply_edges(0x2A5, 1e6 / 300 * 4 / 5)
+        sends = [0]
+
+        def hand_over():
+            if sends[0]:                                 # nothing before the first send
+                for t, level in edges:
+                    p.edge(int((sends[0] * 200000 + t) * 48 // 1000), level)
+            sends[0] += 1
+
+        callback = omni.CALLBACK(hand_over)
+        p.L.host_waveform_on_send(3, callback)
+        got = 0
+        for k in range(50):                              # a send every 200 us
+            self.assertEqual(p.L.t_dshot(0, 1000, 0, k // 5), omni.OK)
+            p.poll(k // 5)
+            got += len([e for e in p.events() if e[0] == omni.EV_DSHOT_TELEM and e[3:5] == (0, 0xA5 << 1)])
+        p.L.host_waveform_on_send(3, omni.CALLBACK())
+        self.assertEqual(got, 49)
+
+    def test_impossible_timing_releases_the_timer(self):
+        omni.lib().host_waveform_hz(3, 1000000)                 # under two ticks in a DShot600 bit
+        p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT, rate=600, dma=1)
+        self.assertEqual(p.result, omni.E_RANGE)
+        self.assertEqual(p.timer_state()['waveform_on'], 0)
 
     def test_sbus_source(self):
         p = Port(rx_pin=0, role=omni.ROLE_SOURCE, protocol=omni.SBUS)
@@ -566,6 +736,46 @@ class Outputs(unittest.TestCase):
         p.L.t_redetect(0, 10)
         # Actuator state remains intact after RX-only API calls.
         self.assertEqual(p.L.t_dshot(0, 1046, 0, 11), omni.OK)
+
+
+class OutputPorts(Outputs):
+    """The same outputs, in an omni_output_port_t: the storage of a port that is only an output."""
+
+    def setUp(self):
+        super().setUp()
+        Port.small_outputs = True
+        self.addCleanup(setattr, Port, 'small_outputs', False)
+
+    def test_other_roles_need_a_full_port(self):
+        for role, protocol in ((omni.ROLE_RC_INPUT, omni.PROTO_NONE), (omni.ROLE_CONSUMER, omni.DSHOT),
+                               (omni.ROLE_SOURCE, omni.SBUS)):
+            p = Port(role=role, protocol=protocol, output=True)
+            self.assertEqual(p.result, omni.E_ARGUMENT)
+            self.assertEqual((p.uart()['on'], p.timer_state()['capture_on']), (0, 0))
+
+
+class FailedPorts(unittest.TestCase):
+    def test_a_port_that_was_refused_answers_safely(self):
+        """An application that carries on after a refused set-up gets no channels, not a crash."""
+        for kw in (dict(allowed=0), dict(role=omni.ROLE_ACTUATOR), dict(protocol=omni.CRSF, usart=0),
+                   dict(protocol=omni.PWM, timer=0), dict(role=omni.ROLE_RC_INPUT, output=True)):
+            omni.reset()
+            p = Port(**kw)
+            self.assertNotEqual(p.result, omni.OK, kw)
+            p.edge(100, 1)
+            p.rx(b'abc')
+            p.poll(1)
+            present, _, meta = p.channels()
+            self.assertEqual((present, meta[5], p.L.t_age(0, 0, 10)), (0, 0, 0xFFFFFFFF), kw)
+            self.assertEqual(p.L.t_send(0, b'abc', 3), omni.E_STATE, kw)
+            self.assertEqual(p.L.t_dshot(0, 0, 0, 1), omni.E_STATE, kw)
+            self.assertEqual(p.L.t_has_ibus_sensors(0), 0, kw)
+            p.L.t_srxl2_telemetry(0, bytes(16))
+            p.L.t_esc_requested(0, 1, 10)
+            p.L.t_redetect(0, 10)
+            p.L.t_stop(0)
+            culprit = omni.ctypes.c_uint32()
+            self.assertEqual(p.L.t_check(1, omni.ctypes.byref(culprit)), omni.OK, kw)
 
 
 class Resources(unittest.TestCase):
@@ -857,6 +1067,15 @@ class FourpmPorts(unittest.TestCase):
         Port(1, usart=0, timer=3, channel=4, role=omni.ROLE_CONSUMER, protocol=omni.FOURPM,
              timer_pin=pin('B', 1, 2))
         self.assertEqual(L.t_check(2, omni.ctypes.byref(culprit)), omni.E_CONFLICT)
+
+
+class FourpmOutputPorts(FourpmPorts):
+    """The same, with actuators and sources in an omni_output_port_t."""
+
+    def setUp(self):
+        super().setUp()
+        Port.small_outputs = True
+        self.addCleanup(setattr, Port, 'small_outputs', False)
 
 
 if __name__ == '__main__':

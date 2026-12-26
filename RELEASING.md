@@ -30,7 +30,8 @@ patch releases.
   (`OMNI_ROLE_*`), `omni_time_t`, `omni_clock_t`, `omni_edge_t`, and the
   version macros in [`src/omni_version.h`](src/omni_version.h).
 - **Port layer and detection** in [`src/port.h`](src/port.h) and
-  [`src/detect.h`](src/detect.h): `omni_port_t` lifecycle, role and protocol
+  [`src/detect.h`](src/detect.h): `omni_port_t` lifecycle and its two storage
+  types (`omni_full_port_t`, `omni_output_port_t`), role and protocol
   configuration, `omni_port_poll()`, event types (`OMNI_EV_*`), and passive
   auto-detection rules described in [`docs/design.md`](docs/design.md).
 - **Protocol codecs**: the public codec headers (`pulse.h`, `dshot.h`,
@@ -41,9 +42,10 @@ patch releases.
   HAL function signatures, callback semantics, and timing invariants between
   portable codecs/ports and a board or RTOS backend.
 - **Configuration switches** in [`src/omni_config.h`](src/omni_config.h):
-  feature toggles (`OMNI_PWM`, `OMNI_DSHOT`, `OMNI_FOURPM`, `OMNI_SBUS`,
+  feature toggles (`OMNI_PULSE`, `OMNI_DSHOT`, `OMNI_FOURPM`, `OMNI_SBUS`,
   `OMNI_CRSF`, `OMNI_IBUS`, `OMNI_DSM`, `OMNI_SRXL2`, `OMNI_ESC_TELEM`,
-  `OMNI_ESC_BOOT`, `OMNI_AP_BOOT`, `OMNI_DETECT`, `OMNI_PORTS`) and buffer /
+  `OMNI_ESC_BOOT`, `OMNI_AP_BOOT`, `OMNI_DETECT`, `OMNI_PORTS`,
+  `OMNI_DIAGNOSTICS`) and buffer /
   timing defaults (`OMNI_MAX_CHANNELS`, `OMNI_RX_RING`, `OMNI_EDGE_RING`,
   `OMNI_EVENT_QUEUE`, `OMNI_TX_BUFFER`, `OMNI_ESC_BOOT_CHUNK`,
   `OMNI_DETECT_DWELL_MS`, `OMNI_LINK_TIMEOUT_MS`).

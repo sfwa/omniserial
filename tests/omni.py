@@ -60,6 +60,9 @@ def build():
 _lib = None
 
 
+CALLBACK = ctypes.CFUNCTYPE(None)
+
+
 def lib():
     global _lib
     if _lib is None:
@@ -143,6 +146,11 @@ def lib():
         L.host_compare.argtypes = [ctypes.c_int, u16p]
         L.host_take_tx.argtypes = [ctypes.c_int, u8p, ctypes.c_int]
         L.host_refuse.argtypes = [ctypes.c_int, ctypes.c_int]
+        L.host_link_chatter.argtypes = [ctypes.c_int]
+        L.host_link_chatter_late.argtypes = [ctypes.c_uint32, ctypes.c_int]
+        L.host_link_spent_us.restype = ctypes.c_uint64
+        L.host_waveform_hz.argtypes = [ctypes.c_int, ctypes.c_uint32]
+        L.host_waveform_on_send.argtypes = [ctypes.c_int, CALLBACK]
         L.omni_crc8_d5.argtypes = [ctypes.c_uint8, ctypes.c_char_p, ctypes.c_size_t]
         L.omni_crc8_d5.restype = ctypes.c_uint8
         L.omni_crc8_07.argtypes = [ctypes.c_uint8, ctypes.c_char_p, ctypes.c_size_t]
@@ -393,20 +401,24 @@ def uart_edges(data, baud, parity, stop_bits, invert, start_ns):
 class Port:
     """One port of the shim, with its board wiring and configuration."""
 
+    small_outputs = False       # timer outputs as omni_output_port_t, not omni_full_port_t
+
     def __init__(self, index=0, usart=6, timer=3, channel=2, dma=0, rx_pin=None, tx_pin=None, timer_pin=None,
                  flags=0, role=ROLE_RC_INPUT, protocol=PROTO_NONE, allowed=None, variant=0, ibus_variant=0,
                  rate=0, period_us=0, srxl2_policy=SRXL2_PASSIVE, srxl2_id=0, srxl2_uid=0, link_timeout_ms=0,
-                 redetect=0, dshot_zero=0, dshot_one=0, fourpm_scale=0, now=0):
+                 redetect=0, dshot_zero=0, dshot_one=0, fourpm_scale=0, now=0, output=None):
         self.L = lib()
         self.i = index
         self.usart, self.timer = usart, timer
+        if output is None:
+            output = self.small_outputs and (role == ROLE_ACTUATOR or (role == ROLE_SOURCE and protocol == FOURPM))
         rx_pin = pin('C', 7, 7) if rx_pin is None else rx_pin
         tx_pin = pin('C', 6, 7) if tx_pin is None else tx_pin
         timer_pin = pin('C', 7, 2) if timer_pin is None else timer_pin
         hw = arr(ctypes.c_uint32, [usart, timer, channel, dma, rx_pin, tx_pin, timer_pin, flags])
         cfg = arr(ctypes.c_uint32, [role, protocol, 0xFFFFFFFF if allowed is None else allowed, variant, ibus_variant,
                                     rate, period_us, srxl2_policy, srxl2_id, srxl2_uid, link_timeout_ms, redetect,
-                                    dshot_zero, dshot_one, fourpm_scale])
+                                    dshot_zero, dshot_one, fourpm_scale, int(output)])
         self.result = self.L.t_init(index, hw, cfg, now)
         self.now = now
 

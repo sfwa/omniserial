@@ -13,7 +13,7 @@ implements: as register writes on bare metal, or as calls into an RTOS's drivers
 implementation for STM32F0, F3, F4 and H7 (the families [µBL](https://github.com/thiemar/mubl)
 supports) is in `ports/stm32`, with the TBS Lucid H7 (STM32H743VIH6) as the first board.
 
-Status: everything above the hardware contract is tested on a host simulation (109 tests: codecs
+Status: everything above the hardware contract is tested on a host simulation (151 tests: codecs
 against independent encoders, ports end to end on a simulated wire including detection, SRXL2
 against Spektrum's reference device code, the ESC bootloader link against a real ESC's replies
 and a model of its bootloader, and build variants).  The STM32 HAL and the Lucid H7 example build for every board and the HAL's
@@ -90,9 +90,13 @@ names the baud rate and polarity to try next.  Without edges, or when they name 
 UART profiles (115200, SBUS, CRSF, 115200, Fast SBUS, 400000, 125000), dwelling
 `OMNI_DETECT_DWELL_MS` on each, longer where evidence is building.  A protocol is identified on
 CRC- or structure-checked frames in a row; header-less frames (SBUS, DSM) also need the gap that
-shows they were whole.  An SRXL2 device port starts at 115200 instead, so that it hears a master's
-start-up handshakes.  After `link_timeout_ms` without valid frames the link is reported lost; the
-identity is kept unless `redetect` is set.
+shows they were whole.  Protocols with neither checksum nor parity (PWM, OneShot125, PPM, DSM)
+report no channels until they are identified, so noise on an open wire is not taken for a stick
+position.  An SRXL2 device port starts at 115200 instead, so that it hears a master's start-up
+handshakes.  After `link_timeout_ms` without valid frames the link is reported lost; on an
+RC input only frames with channels count, so telemetry from a receiver that has lost its
+transmitter does not hold the link up.  The identity is kept unless `redetect` is set, and then
+detection starts again only once nothing valid is heard at all.
 
 Simulated time to identify (ms), with a capture timer and without:
 
@@ -103,8 +107,8 @@ Simulated time to identify (ms), with a capture timer and without:
 ## Using it
 
 ```c
-static omni_port_t rcin;
-static const omni_port_hw_t rcin_hw = BOARD_RCIN_HW(&rcin);
+static omni_full_port_t rcin;                       /* the port and its state: any role */
+static const omni_port_hw_t rcin_hw = BOARD_RCIN_HW(&rcin.port);
 
 omni_port_config_t cfg = omni_port_defaults(OMNI_ROLE_RC_INPUT);
 omni_port_init(&rcin, &rcin_hw, &cfg, now_ms);     /* validates; starts no output */
@@ -113,12 +117,17 @@ void USART6_IRQHandler(void) { omni_stm32_uart_irq(6); }
 void TIM8_CC_IRQHandler(void) { omni_stm32_timer_irq(8); }
 
 /* in the main loop, 1 kHz or more */
-omni_port_poll(&rcin, now_ms);
+omni_port_poll(&rcin.port, now_ms);
 omni_event_t ev;
-while (omni_port_event(&rcin, &ev)) { /* OMNI_EV_DETECTION, _LINK, _CHANNELS, _CRSF_*, ... */ }
+while (omni_port_event(&rcin.port, &ev)) { /* OMNI_EV_DETECTION, _LINK, _CHANNELS, _CRSF_*, ... */ }
 omni_channels_t ch;
-omni_port_channels(&rcin, &ch, &seq);
+omni_port_channels(&rcin.port, &ch, &seq);
 ```
+
+Every function but the two that set a port up takes the `omni_port_t` inside.  A port that only
+sends (an actuator, or a 4PM source) needs no detector or byte ring: declare it
+`omni_output_port_t` and set it up with `omni_output_port_init()`, for 596 bytes instead of 1,496.
+Other roles are refused there with `OMNI_E_ARGUMENT`.
 
 Interrupt handlers feed the port through single-producer, single-consumer rings
 (`omni_port_rx_byte()`, `omni_port_rx_edge()`, `omni_port_tx_done()`); everything else runs in the
@@ -126,7 +135,9 @@ thread that calls `omni_port_poll()`, with no locks.  Replies to bus masters (SR
 are sent from `omni_port_poll()`, so its period bounds their latency.
 
 `omni_ports_check()` checks a set of ports for shared resources (pins, USARTs, timer channels,
-timer time bases at different rates, DMA routes) before any is started.  Outputs:
+timer time bases at different rates, DMA routes).  Call it once every port is initialised, before
+enabling interrupts or sending: a port that is not initialised yet names no resources, so it
+always passes.  Outputs:
 `omni_port_pulse()`, `omni_port_dshot()`, `omni_port_fourpm()`, `omni_port_fourpm_telem()`,
 `omni_port_send_channels()`, `omni_port_send()`, `omni_port_srxl2_telemetry()`,
 `omni_port_ibus_sensors()`.
@@ -256,7 +267,7 @@ defines each function as a macro, a static inline function or an extern function
 | `omni_hal_waveform_start(hw, bit_ns, inverted, clock)`, `_send(hw, compare, n, then_capture)`, `_stop` | DShot: one compare value per bit, then optionally capture the reply |
 | `omni_hal_edges_start(hw, idle_high, clock)`, `_send(hw, intervals, n, reply_edges)`, `_stop` | 4PM: free-running Output Compare Toggle DMA edge trains and deterministic reply capture |
 | `omni_hal_onewire_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)`, `_settling` | half-duplex serial on one pin, the USART's TX pin or the timer pin (ESC bootloaders); optional, `OMNI_ESC_BOOT 0` without it |
-| `omni_hal_link_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)` | full-duplex serial on the USART's TX and RX pins, blocking (the ArduPilot bootloader); optional, `OMNI_AP_BOOT 0` without it |
+| `omni_hal_link_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got, &took_us)` | full-duplex serial on the USART's TX and RX pins, blocking (the ArduPilot bootloader); optional, `OMNI_AP_BOOT 0` without it |
 
 A port's `omni_port_hw_t` names its resources (USART, timer and channel, DMA route, RX, TX and
 capture pins with their alternate functions, board inversion) and carries a `user` pointer for the
@@ -280,13 +291,19 @@ The project defines `OMNI_FAMILY` and the USART and timer kernel clocks
 priorities it chooses, and calls `omni_stm32_uart_irq()`, `omni_stm32_timer_irq()` and
 `omni_stm32_dma_irq()` from them.  On H7 the DShot, 4PM and bootloader DMA buffers must be in memory
 DMA1/DMA2 can reach (`OMNI_STM32_DMA_SECTION`); the data cache is cleaned before each transfer and
-invalidated before what a DMA received is read.
+invalidated before what a DMA received is read.  There is one 128-byte buffer for each DMA route,
+16 by default; `OMNI_STM32_ROUTE_FIRST` and `OMNI_STM32_ROUTE_LAST` keep only the board's own (1 to 6
+for six motors on DMA1 streams 0 to 5: 1.3 KB less).
 
 Bidirectional DShot replies are captured by DMA too: after each frame the motor's DMA stream takes
 every edge's counter value into a buffer for a reply window of 30 us and 30 bits, and one timer
 interrupt at its close hands them to the port.  Several ESCs answer at once, about 15 edges each in
 30 us; taken one interrupt per edge they overran on whichever timer's vector waited behind
 another's (a third of the replies lost on the Lucid's TIM3), and by DMA every reply arrives.
+
+Send all the bidirectional motors on one timer within one frame of each other (27 us at DShot600),
+with no task switch between them.  They share the reply window: a later send ends it for all of
+them, loses the replies still arriving, and drives those pins while an ESC may be driving them too.
 
 4PM channels run on a free-running full-width timer (`PSC = 0`, `ARR = 0xFFFF` or `0xFFFFFFFF`),
 so multiple motors on one timer transmit and receive replies independently without pausing the
@@ -310,7 +327,9 @@ motors at zero throttle, linked at `0x08020000` to sit after µBL.
 (`OMNI_PULSE`, `OMNI_DSHOT`, `OMNI_FOURPM`, `OMNI_SBUS`, `OMNI_CRSF`, `OMNI_IBUS`, `OMNI_DSM`,
 `OMNI_SRXL2`, `OMNI_ESC_TELEM`), as can the ESC bootloader link (`OMNI_ESC_BOOT`), the ArduPilot
 bootloader protocol (`OMNI_AP_BOOT`), the detector (`OMNI_DETECT`) and the port layer (`OMNI_PORTS`,
-leaving the codecs alone).  Sizes: `OMNI_MAX_CHANNELS` (32), `OMNI_RX_RING` (128 bytes),
+leaving the codecs alone).  `OMNI_DIAGNOSTICS 0` leaves out the counts of frames and errors each
+parser keeps (a port's own `status` stays): 0.9 KB of flash, and 112 bytes of each
+`omni_full_port_t`.  Sizes: `OMNI_MAX_CHANNELS` (32), `OMNI_RX_RING` (128 bytes),
 `OMNI_EDGE_RING` (64 edges), `OMNI_EVENT_QUEUE` (8), `OMNI_TX_BUFFER` (80), `OMNI_ESC_BOOT_CHUNK`
 (64 bytes per bootloader read); timing: `OMNI_DETECT_DWELL_MS` (60), `OMNI_LINK_TIMEOUT_MS` (200).
 
@@ -334,8 +353,15 @@ The code follows µBL's conventions: C11, freestanding, `-Wall -Wextra -Wshadow 
 
 ## Size
 
-Arm GCC, `-Os`, Thumb, all protocols and the ESC bootloader link: 21.0 KB (F0) to 24.2 KB (H7) of flash for the library and
-the HAL; 2.8 KB of RAM per port with the default rings.
+Arm GCC 14.3, `-Os`, Thumb, everything built in, the library and the HAL together (`make sizes`):
+
+| | F0 | F3 | F4 | H7 |
+| --- | --- | --- | --- | --- |
+| Flash (bytes) | 26,492 | 27,548 | 27,784 | 32,925 |
+| RAM besides the ports | 1,608 | 1,608 | 1,608 | 3,976 |
+
+Each port adds 1,496 bytes of RAM, or 596 for an `omni_output_port_t`, with the default rings.
+Leaving out protocols a product does not use saves the most: see [Configuration](#configuration).
 
 ## Limitations
 

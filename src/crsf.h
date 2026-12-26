@@ -97,7 +97,9 @@ typedef struct {
     uint8_t n;
     uint8_t consumed;          /* length of the frame returned last, dropped on the next byte */
     uint32_t sync[8];          /* accepted sync bytes, a 256-bit set */
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_crsf_parser_t;
 
 /* Accepts 0xC8 (the serial sync byte), 0x00 and the receiver, radio and transmitter addresses. */

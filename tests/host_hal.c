@@ -17,6 +17,8 @@ typedef struct {
     uint32_t pulse_period_ns, pulse_width;
     int waveform_on, waveform_inverted, waveform_sends, waveform_capture;
     uint32_t waveform_bit_ns;
+    uint32_t waveform_hz;       /* 0: 48 MHz */
+    void (*waveform_on_send)(void);
     uint16_t compare[32];
     uint8_t compare_n;
     int edges_on, edges_idle_high, edges_sends, edges_reply_edges;
@@ -117,7 +119,7 @@ int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inve
     u->waveform_on = 1;
     u->waveform_inverted = inverted;
     u->waveform_bit_ns = bit_ns;
-    clock->hz = 48000000U;
+    clock->hz = u->waveform_hz ? u->waveform_hz : 48000000U;
     clock->bits = 32;
     clock->epoch = ++epoch;
     return OMNI_OK;
@@ -126,6 +128,7 @@ int omni_hal_waveform_start(const omni_port_hw_t* hw, uint32_t bit_ns, bool inve
 int omni_hal_waveform_send(const omni_port_hw_t* hw, const uint16_t* compare, uint8_t n, bool then_capture)
 {
     unit_t* u = &units[hw->timer % UNITS];
+    if (u->waveform_on_send) u->waveform_on_send();
     memcpy(u->compare, compare, (size_t)n * 2U);
     u->compare_n = n;
     u->waveform_sends++;
@@ -178,6 +181,18 @@ void host_reset(void)
 void host_refuse(int unit, int result)
 {
     units[unit % UNITS].refuse = result;
+}
+
+/* The clock the unit's next waveform gets. */
+void host_waveform_hz(int unit, uint32_t hz)
+{
+    units[unit % UNITS].waveform_hz = hz;
+}
+
+/* Called inside each send, before it: a HAL that hands over the previous reply only then. */
+void host_waveform_on_send(int unit, void (*f)(void))
+{
+    units[unit % UNITS].waveform_on_send = f;
 }
 
 /* uart_on, starts, baud, parity, stop bits, invert, duplex */
@@ -601,6 +616,10 @@ uint32_t host_onewire_baud(void) { return ow.baud; }
 
 static struct {
     int on, booted, deaf;              /* deaf: GET_SYNCs to ignore, as before a reset finishes */
+    int chatter;                       /* exchanges the application still talks through */
+    uint32_t chatter_us;               /* how long after the request it starts, */
+    int chatter_n;                     /* and how many bytes, 0: until the reply is full */
+    uint64_t spent_us;                 /* by all exchanges */
     uint32_t bl_rev, board_id, board_rev, fw_size;
     uint8_t flash[AP_FLASH];
     uint8_t stuck[AP_FLASH];
@@ -744,21 +763,29 @@ int omni_hal_link_attach(const omni_port_hw_t* hw)
 void omni_hal_link_release(const omni_port_hw_t* hw) { (void)hw; }
 
 int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
-                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received,
+                           uint32_t* took_us)
 {
     (void)hw;
-    (void)first_us;
-    (void)gap_us;
-    *received = 0;
     ap.last_baud = baud;
     ap.exchanges++;
     if (ntx > ap.max_ntx) ap.max_ntx = ntx;
-    if (!ap.on) return OMNI_OK;
     ap.out_n = 0;
-    for (uint16_t i = 0; i < ntx; i++) ap_byte(tx[i]);
+    uint32_t begins = 0;
+    if (ap.on && ap.chatter > 0) {
+        ap.chatter--;
+        begins = ap.chatter_us;
+        ap.out_n = ap.chatter_n != 0 ? ap.chatter_n : max_rx;
+        memset(ap.out, 0xFD, sizeof ap.out);
+    } else if (ap.on) {
+        for (uint16_t i = 0; i < ntx; i++) ap_byte(tx[i]);
+    }
     const uint16_t n = ap.out_n < max_rx ? (uint16_t)ap.out_n : max_rx;
     memcpy(rx, ap.out, n);
     *received = n;
+    /* Sent, then silence, or the wait for the first byte, the bytes, and the gap after too few. */
+    *took_us = (uint32_t)((ntx + n) * 10000000ULL / baud) + (n == 0U ? first_us : begins + (n < max_rx ? gap_us : 0U));
+    ap.spent_us += *took_us;
     return OMNI_OK;
 }
 
@@ -775,6 +802,15 @@ void host_link_emulate(uint32_t board_id, uint32_t fw_size, int deaf)
     ap.deaf = deaf;
 }
 
+/* The device talks through the next n exchanges, whatever it is asked. */
+void host_link_chatter(int n) { ap.chatter = n; }
+/* It starts to talk after_us into each of them, and says only n bytes (0: enough to fill any reply). */
+void host_link_chatter_late(uint32_t after_us, int n)
+{
+    ap.chatter_us = after_us;
+    ap.chatter_n = n;
+}
+uint64_t host_link_spent_us(void) { return ap.spent_us; }
 void host_link_off(void) { memset(&ap, 0, sizeof ap); }
 void host_link_flash_get(uint32_t at, uint8_t* out, int n) { memcpy(out, ap.flash + at, (size_t)n); }
 void host_link_flash_set(uint32_t at, const uint8_t* data, int n) { memcpy(ap.flash + at, data, (size_t)n); }

@@ -82,7 +82,7 @@ H7_DMA = [('STM32_DMA1', 'DMA1_BASE'), ('STM32_DMA2', 'DMA2_BASE'), ('STM32_DMAM
           ('DMA_SCR_EN', 'DMA_SxCR_EN'), ('DMA_SCR_TEIE', 'DMA_SxCR_TEIE'), ('DMA_SCR_TCIE', 'DMA_SxCR_TCIE'),
           ('DMA_SCR_DIR_M2P', 'DMA_SxCR_DIR_0'), ('DMA_SCR_MINC', 'DMA_SxCR_MINC'), ('DMA_SCR_PSIZE_32', 'DMA_SxCR_PSIZE_1'),
           ('DMA_SCR_MSIZE_32', 'DMA_SxCR_MSIZE_1'), ('DMA_SCR_PL_HIGH', 'DMA_SxCR_PL_1'),
-          ('DMA_SCR_PL_VERY_HIGH', 'DMA_SxCR_PL'),
+          ('DMA_SCR_PL_VERY_HIGH', 'DMA_SxCR_PL'), ('DMA_SCR_TRBUFF', 'DMA_SxCR_TRBUFF'),
           ('DMAMUX_CCR(0) + STM32_DMAMUX1', 'DMAMUX1_Channel0_BASE'),
           ('DMAMUX_CCR(9) + STM32_DMAMUX1', 'DMAMUX1_Channel9_BASE'),
           ('RCC_AHB1ENR_DMA1EN', 'RCC_AHB1ENR_DMA1EN'), ('RCC_AHB1ENR_DMA2EN', 'RCC_AHB1ENR_DMA2EN'),
@@ -162,7 +162,7 @@ def checks_for(fam, entries, header_text):
 
 
 def dmamux_checks(hal_dma):
-    text = open(hal_dma).read()
+    text = open(hal_dma, errors='replace').read()
     req = {(int(t), int(ch)): int(v) for t, ch, v in re.findall(r'#define DMA_REQUEST_TIM(\d+)_CH(\d)\s+(\d+)U', text)}
     pairs = []
     for t in (1, 2, 3, 4, 5, 8, 15, 16, 17):
@@ -184,7 +184,7 @@ def run(fam, cmsis, cc, hal_dma, tmp):
         print('%s: no %s or CMSIS core headers under %s' % (fam, header, cmsis))
         return False
     entries = instance_lists(fam, cc, tmp)
-    checks, problems = checks_for(fam, entries, open(os.path.join(hdir, header)).read())
+    checks, problems = checks_for(fam, entries, open(os.path.join(hdir, header), errors='replace').read())
     if fam == 'h7' and hal_dma:
         checks += dmamux_checks(hal_dma)
     # Our side: the expressions expanded to numbers.

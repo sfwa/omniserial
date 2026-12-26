@@ -16,6 +16,9 @@
 
 /* ---- Protocols ---------------------------------------------------------------------------- */
 
+#ifndef OMNI_DIAGNOSTICS
+#define OMNI_DIAGNOSTICS 1           /* each parser counts its frames and errors (28 bytes each) */
+#endif
 #ifndef OMNI_PULSE
 #define OMNI_PULSE 1                 /* RC PWM, OneShot125, PPM-sum */
 #endif

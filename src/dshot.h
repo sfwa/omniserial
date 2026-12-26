@@ -91,15 +91,17 @@ typedef struct {
 
 typedef struct {
     uint32_t base;             /* ticks of the frame's first leading edge */
-    uint32_t start[16];        /* each pulse's leading edge, from base */
-    uint32_t width[16];
+    uint32_t second, latest;   /* leading edges of the second and the latest pulse, from base */
+    uint16_t width[16];        /* ticks, saturating */
     uint32_t last;             /* ticks of the previous edge */
     uint8_t pulses;
     uint8_t active;            /* level of a pulse: 1 for ordinary DShot, 0 for bidirectional */
     uint8_t in_pulse;
     uint8_t synced;            /* a gap has been seen: edges are at known alignment */
     uint8_t have_last;
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_dshot_rx_t;
 
 void omni_dshot_rx_reset(omni_dshot_rx_t* r);
@@ -137,7 +139,7 @@ typedef struct {
 
 /* Classify a 12-bit reply.  Before EDT is confirmed every value is an eRPM period. */
 void omni_dshot_telem(uint16_t value12, bool edt, omni_dshot_telem_t* out);
-/* eRPM * 100 from a period in us (0 when stopped). */
+/* eRPM / 100 from a period in us (0 when stopped). */
 uint32_t omni_dshot_erpm(uint16_t period_us);
 /* An ESC's encoders: a normalised eRPM period (65535 or more: stopped), and an EDT frame. */
 uint16_t omni_dshot_encode_period(uint32_t period_us);

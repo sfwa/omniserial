@@ -152,11 +152,12 @@
  *
  * int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx,
  *                            uint8_t* rx, uint16_t max_rx, uint32_t first_us, uint32_t gap_us,
- *                            uint16_t* received);
+ *                            uint16_t* received, uint32_t* took_us);
  *     Discard anything received before, send tx, and store what arrives from the first byte sent
  *     on, until max_rx bytes have arrived, or none came within first_us of the end of sending
  *     (before the first) or within gap_us of the previous one.  *received counts the bytes
- *     stored.  OMNI_E_RANGE on a framing error or a byte lost, which ends reception there.
+ *     stored, *took_us how long it all took, sending included.  OMNI_E_RANGE on a framing error or
+ *     a byte lost, which ends reception there.
  */
 #ifndef OMNI_HAL_H
 #define OMNI_HAL_H
@@ -260,7 +261,8 @@ void omni_hal_link_release(const omni_port_hw_t* hw);
 #endif
 #ifndef omni_hal_link_exchange
 int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
-                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received);
+                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received,
+                           uint32_t* took_us);
 #endif
 
 #endif /* OMNI_HAL_H */

@@ -79,8 +79,7 @@ static void reset_parsers(omni_detect_t* d, uint8_t listen, uint8_t profile)
     if (listen == OMNI_LISTEN_EDGES) {
 #if OMNI_PULSE
         omni_pulse_rx_reset(&d->u.edge.pulse, &omni_pwm_profile, OMNI_ACTIVE_AUTO);
-        omni_ppm_rx_reset(&d->u.edge.ppm[0], &omni_ppm_profile, 1);
-        omni_ppm_rx_reset(&d->u.edge.ppm[1], &omni_ppm_profile, 0);
+        omni_ppm_rx_reset(&d->u.edge.ppm, &omni_ppm_profile, 1);
 #endif
 #if OMNI_DSHOT
         omni_dshot_rx_reset(&d->u.edge.dshot);
@@ -428,11 +427,15 @@ bool omni_detect_edge(omni_detect_t* d, const omni_clock_t* c, const omni_edge_t
                 pl.period_ok = pl.period_ns >= prof->min_period * 1000U && pl.period_ns <= prof->max_period * 1000U;
                 /* The first pulse has no period; later ones must have a plausible one twice running
                  * (in PPM-sum only the pulse after the sync gap has a PWM-like period). */
-                const bool steady = pl.period_ok && d->u.edge.pulse_prev_ok;
+                const uint32_t was = d->u.edge.pulse_period_ns;
+                const uint32_t change = pl.period_ns > was ? pl.period_ns - was : was - pl.period_ns;
+                const bool steady = pl.period_ok && d->u.edge.pulse_prev_ok && change <= was / 16U;
+                d->u.edge.pulse_period_ns = pl.period_ns;
+                /* Evidence is a run of steady pulses: one that is not starts it again. */
+                if (!steady && !d->locked) d->evidence[p] = 0;
                 d->u.edge.pulse_prev_ok = pl.period_ok;
                 if (steady || pl.period_ns == 0U) {
                     if (steady) credit(d, p);
-                    d->u.edge.pulse_inverted = d->u.edge.pulse.active == OMNI_ACTIVE_LOW;
                     frame_checks(out, OMNI_FRAME_PULSE, p, OMNI_CHECK_TIMING);
                     out->passed = steady ? OMNI_CHECK_TIMING : 0U;
                     out->u.pulse = pl;
@@ -447,14 +450,11 @@ bool omni_detect_edge(omni_detect_t* d, const omni_clock_t* c, const omni_edge_t
         }
     }
     if (active(d, OMNI_PROTO_PPM)) {
-        for (unsigned i = 0; i < 2U; i++) {
-            omni_channels_t ch;
-            bool consistent = false;
-            if (!omni_ppm_rx_edge(&d->u.edge.ppm[i], c, e, &ch, &consistent)) continue;
-            /* Only one polarity has markers of constant width; both give the same intervals, so
-             * credit once per frame, from the rising-edge decoder, when the frame repeats. */
-            if (i == 0U && consistent) credit(d, OMNI_PROTO_PPM);
-            if (i == 0U && !done) {
+        omni_channels_t ch;
+        bool consistent = false;
+        if (omni_ppm_rx_edge(&d->u.edge.ppm, c, e, &ch, &consistent)) {
+            if (consistent) credit(d, OMNI_PROTO_PPM);
+            if (!done) {
                 frame_checks(out, OMNI_FRAME_CHANNELS, OMNI_PROTO_PPM, OMNI_CHECK_TIMING);
                 out->ch = ch;
                 done = true;

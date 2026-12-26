@@ -83,19 +83,19 @@ void omni_dsm_reset(omni_dsm_parser_t* p) { omni_zero(p, sizeof(*p)); }
 bool omni_dsm_parse(omni_dsm_parser_t* p, uint8_t byte, uint8_t flags, omni_dsm_frame_t* out)
 {
     if (flags & (OMNI_RX_OVERRUN | OMNI_RX_RESTART)) {
-        if (flags & OMNI_RX_OVERRUN) OMNI_COUNT(p->diag.overruns);
-        if (p->n) OMNI_COUNT(p->diag.discontinuities);
+        if (flags & OMNI_RX_OVERRUN) OMNI_DIAG(p, overruns);
+        if (p->n) OMNI_DIAG(p, discontinuities);
         p->n = 0;
         p->synced = 0;
     }
     if (flags & OMNI_RX_IDLE) {
-        if (p->n) OMNI_COUNT(p->diag.framing_errors);   /* a short frame */
+        if (p->n) OMNI_DIAG(p, framing_errors);   /* a short frame */
         p->n = 0;
         p->damaged = 0;
         p->synced = 1;
     }
     if (!p->synced) {
-        OMNI_COUNT(p->diag.resyncs);
+        OMNI_DIAG(p, resyncs);
         return false;
     }
     if (flags & OMNI_RX_ERRORS) p->damaged = 1;
@@ -106,10 +106,10 @@ bool omni_dsm_parse(omni_dsm_parser_t* p, uint8_t byte, uint8_t flags, omni_dsm_
     p->synced = 0;
     if (p->damaged) {
         p->damaged = 0;
-        OMNI_COUNT(p->diag.framing_errors);
+        OMNI_DIAG(p, framing_errors);
         return false;
     }
-    OMNI_COUNT(p->diag.frames);
+    OMNI_DIAG(p, frames);
     omni_dsm_split(p->buf, out);
     return true;
 }

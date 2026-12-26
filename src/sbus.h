@@ -38,7 +38,9 @@ typedef struct {
     uint8_t buf[OMNI_SBUS_SIZE];
     uint8_t n;
     uint8_t damaged;           /* a byte of this frame had a UART error */
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_sbus_parser_t;
 
 void omni_sbus_reset(omni_sbus_parser_t* p);

@@ -71,7 +71,9 @@ typedef struct {
     uint8_t n;
     uint8_t consumed;
     uint8_t damaged;
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_srxl2_parser_t;
 
 void omni_srxl2_reset(omni_srxl2_parser_t* p);

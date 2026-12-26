@@ -270,6 +270,7 @@
      (n) == 6 ? 71U : (n) == 7 ? 79U : (n) == 8 ? 81U : 0U)
 #define DMAMUX_USART_TX(n) (DMAMUX_USART_RX(n) != 0U ? DMAMUX_USART_RX(n) + 1U : 0U)
 #define DMA_SCR_PL_VERY_HIGH (3U << 16)
+#define DMA_SCR_TRBUFF (1U << 20)        /* bufferable transfers: a must for USART requests (errata) */
 
 /* Cortex-M7 data cache: clean before a DMA reads memory the core wrote, invalidate before the
  * core reads memory a DMA wrote. */

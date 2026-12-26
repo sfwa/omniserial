@@ -48,13 +48,13 @@ void omni_esc_requested(omni_esc_parser_t* p, uint8_t esc, uint32_t now_ms)
 bool omni_esc_parse(omni_esc_parser_t* p, uint8_t byte, uint8_t flags, uint32_t now_ms, omni_esc_telem_t* out)
 {
     if (flags & (OMNI_RX_OVERRUN | OMNI_RX_RESTART)) {
-        if (flags & OMNI_RX_OVERRUN) OMNI_COUNT(p->diag.overruns);
-        if (p->n) OMNI_COUNT(p->diag.discontinuities);
+        if (flags & OMNI_RX_OVERRUN) OMNI_DIAG(p, overruns);
+        if (p->n) OMNI_DIAG(p, discontinuities);
         p->n = 0;
         p->locked = 0;
     }
     if (flags & OMNI_RX_IDLE) {
-        if (p->n) OMNI_COUNT(p->diag.framing_errors);
+        if (p->n) OMNI_DIAG(p, framing_errors);
         p->n = 0;
         p->damaged = 0;
         p->idle_seen = 1;
@@ -64,22 +64,22 @@ bool omni_esc_parse(omni_esc_parser_t* p, uint8_t byte, uint8_t flags, uint32_t 
         /* Without gaps, hunt by sliding one byte at a time until the CRC matches. */
         omni_shift(p->buf, 1, OMNI_ESC_TELEM_SIZE - 1U);
         p->n--;
-        OMNI_COUNT(p->diag.resyncs);
+        OMNI_DIAG(p, resyncs);
     }
     p->buf[p->n++] = byte;
     if (p->n < OMNI_ESC_TELEM_SIZE) return false;
     const bool damaged = p->damaged;
     p->damaged = 0;
     if (!damaged && omni_esc_telem_decode(p->buf, out) == OMNI_OK) {
-        OMNI_COUNT(p->diag.frames);
+        OMNI_DIAG(p, frames);
         p->n = 0;
         p->locked = 1;
         if (p->pending != OMNI_ESC_UNKNOWN && (uint32_t)(now_ms - p->asked_ms) <= p->window_ms) out->source = p->pending;
         p->pending = OMNI_ESC_UNKNOWN;
         return true;
     }
-    if (damaged) OMNI_COUNT(p->diag.framing_errors);
-    else OMNI_COUNT(p->diag.checksum_errors);
+    if (damaged) OMNI_DIAG(p, framing_errors);
+    else OMNI_DIAG(p, checksum_errors);
     if (p->idle_seen || p->locked) {
         /* Framed by gaps, or aligned by the previous packet: this one is bad, start again. */
         p->n = 0;

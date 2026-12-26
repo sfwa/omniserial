@@ -94,6 +94,27 @@ class Bootloader(unittest.TestCase):
         self.assertEqual(L.t_ap_sync(500), omni.E_TIMEOUT)            # nothing there
         self.assertEqual(L.host_link_exchanges(), 10)                 # every 50 ms
 
+    def test_sync_through_an_application_still_talking(self):
+        """Noise ends an attempt at once, so it must count for the time it took and no more."""
+        L.host_link_chatter(500)                                      # 0.17 s of it at 115200
+        self.assertEqual(L.t_ap_sync(1000), omni.OK)
+        self.assertEqual(L.host_link_exchanges(), 501)
+        L.host_link_chatter(1 << 30)                                  # and it does give up
+        self.assertEqual(L.t_ap_sync(1000), omni.E_TIMEOUT)
+        self.assertAlmostEqual((L.host_link_exchanges() - 501) * 40 / 115200, 1.0, delta=0.01)
+
+    def test_sync_gives_up_in_time_however_noise_comes(self):
+        """Noise that comes late, or stops after a byte, costs far more than its bytes' time."""
+        for after_us, n in ((40000, 0), (40000, 1), (49000, 1), (0, 1), (10000, 2), (0, 0)):
+            with self.subTest(after_us=after_us, bytes=n):
+                L.host_link_emulate(BOARD_ID, self.FW_SIZE, 0)
+                L.host_link_chatter(1 << 30)
+                L.host_link_chatter_late(after_us, n)
+                self.assertEqual(L.t_ap_sync(1000), omni.E_TIMEOUT)
+                spent = L.host_link_spent_us() / 1e6
+                self.assertGreater(spent, 0.99)
+                self.assertLess(spent, 1.06)                          # one attempt over, at most
+
     def test_reflash(self):
         image = bytes((i * 7 + 3) & 0xFF for i in range(70001))       # odd length: padded
         self.assertEqual(L.t_ap_sync(1000), omni.OK)

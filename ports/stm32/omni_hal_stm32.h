@@ -38,7 +38,15 @@
  *
  * H7: DShot and 4PM DMA buffers must be in memory DMA1/DMA2 can reach (AXI SRAM or SRAM1-3, not
  * DTCM): OMNI_STM32_DMA_SECTION names a linker section for them (default: ordinary .bss, which must
- * then be placed there).  The data cache is cleaned before each transfer when it is on.
+ * then be placed there).  The data cache is cleaned before each transfer when it is on.  There is one
+ * 128-byte buffer for each DMA route timer outputs may use: OMNI_STM32_ROUTE_FIRST and _LAST
+ * (default 1 and 16, as OMNI_STM32_DMA() numbers them) narrow the range to the board's own.  A port
+ * whose route is outside it is refused.
+ *
+ * H7: bidirectional DShot motors on one timer must be sent within one frame of each other (27 us at
+ * DShot600), so without a task switch between them.  They share the reply window: a later send ends
+ * it for all of them, loses the replies still arriving, and drives those pins while an ESC may be
+ * driving them too.
  */
 #ifndef OMNI_HAL_STM32_H
 #define OMNI_HAL_STM32_H
@@ -55,6 +63,13 @@
 #define OMNI_HAL_CAN_INVERT 0          /* USART v1 has no RXINV/TXINV */
 #else
 #define OMNI_HAL_CAN_INVERT 1
+#endif
+
+#ifndef OMNI_STM32_ROUTE_FIRST
+#define OMNI_STM32_ROUTE_FIRST 1       /* the DMA routes timer outputs may use (H7) */
+#endif
+#ifndef OMNI_STM32_ROUTE_LAST
+#define OMNI_STM32_ROUTE_LAST 16
 #endif
 
 /* DMA routes for omni_port_hw_t.dma: DMA controller 1 or 2, stream 0 to 7 (H7). */
