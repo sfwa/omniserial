@@ -359,7 +359,14 @@ static void srxl2_packet(omni_port_t* p, const uint8_t* pkt, uint8_t n, uint32_t
 static void frame(omni_port_t* p, omni_frame_t* f, uint32_t now_ms)
 {
     p->status.protocol = f->protocol;      /* events from this frame carry its protocol */
-    link_up(p, now_ms);
+    p->m.rx.heard_ms = now_ms;
+    /* A receiver that has lost its transmitter goes on sending link statistics and handshakes: only
+     * channels keep an RC input's link up (unless it was given a protocol that has none). */
+    if (f->kind == OMNI_FRAME_CHANNELS || f->kind == OMNI_FRAME_PULSE || p->cfg.role != OMNI_ROLE_RC_INPUT ||
+        p->cfg.protocol == OMNI_PROTO_ESC_TELEM)
+        link_up(p, now_ms);
+    else
+        OMNI_COUNT(p->status.frames);
     if (f->kind == OMNI_FRAME_CHANNELS || f->kind == OMNI_FRAME_PULSE) merge(p, &f->ch, now_ms);
     switch (f->protocol) {
 #if OMNI_SRXL2
@@ -782,12 +789,15 @@ void omni_port_poll(omni_port_t* p, uint32_t now_ms)
         srxl2_act(p, &act, now_ms);
     }
 #endif
-    /* Link timeout: identity is kept unless the port is set to detect again. */
+    /* Link timeout: identity is kept, unless the port is set to detect again and hears nothing valid
+     * at all (without channels, a CRSF receiver's link statistics still say what it is). */
     if (p->status.link == OMNI_LINK_UP && (uint32_t)(now_ms - p->status.last_frame_ms) > p->cfg.link_timeout_ms) {
         p->status.link = OMNI_LINK_LOST;
         event(p, OMNI_EV_LINK, now_ms)->u.link = 0;
-        if (p->cfg.redetect && p->cfg.protocol == OMNI_PROTO_NONE) omni_port_redetect(p, now_ms);
     }
+    if (p->cfg.redetect && p->cfg.protocol == OMNI_PROTO_NONE && p->m.rx.det.locked && p->status.link != OMNI_LINK_UP &&
+        (uint32_t)(now_ms - p->m.rx.heard_ms) > p->cfg.link_timeout_ms)
+        omni_port_redetect(p, now_ms);
     {
         uint8_t listen, profile;
         if (omni_detect_poll(&p->m.rx.det, now_ms, &listen, &profile)) (void)listen_to(p, listen, profile, now_ms);

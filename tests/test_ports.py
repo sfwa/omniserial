@@ -237,6 +237,30 @@ class Detection(unittest.TestCase):
         # The first only marks a gap: a frame is taken once the line has been seen idle.
         self.assertEqual(got, [49 + k for k in range(9)])
 
+    def test_link_follows_the_channels(self):
+        """A CRSF receiver that has lost its transmitter stops sending channels but not link
+        statistics."""
+        stats = omni.crsf_frame(0x14, bytes([120, 0, 0, 0xF6, 0, 2, 3, 70, 0, 5]))
+        for redetect in (0, 1):
+            omni.reset()
+            p = self.rc_input(redetect=redetect)
+            line = Line(p, baud=420000, **PLAIN)
+            for t in range(3, 1000, 4):
+                line.send(t * 1000000, omni.crsf_channels([992] * 16))
+            for t in range(1000, 2000, 100):
+                line.send(t * 1000000, stats)
+            evs = run_line(p, line, 2000)
+            self.assertEqual([e[3] for e in evs if e[0] == omni.EV_LINK], [1, 0])
+            self.assertEqual(len([e for e in evs if e[0] == omni.EV_CRSF_LINK and e[2] > 1000]), 10)
+            # The statistics count as frames, and still say what the receiver is.
+            s = p.status()
+            self.assertEqual((s['link'], s['detection'], s['protocol']),
+                             (omni.LINK_LOST, omni.IDENTIFIED, omni.CRSF))
+            self.assertGreaterEqual(s['frames'], 10)
+            for ms in range(2000, 2300):                               # silence: detect again if set to
+                p.poll(ms)
+            self.assertEqual(p.status()['detection'], omni.UNKNOWN if redetect else omni.IDENTIFIED)
+
     def test_link_lost_keeps_identity(self):
         p = self.rc_input()
         line = Line(p, **SBUS_LINE)

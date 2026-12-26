@@ -54,7 +54,8 @@ typedef struct {
     uint8_t srxl2_id;          /* device ID: high nibble the type, low nibble the unit */
     uint32_t srxl2_uid;
     uint16_t link_timeout_ms;  /* no valid frame for this long: link lost */
-    uint8_t redetect;          /* detect again after a lost link (configured protocols never do) */
+    uint8_t redetect;          /* detect again after a lost link, once nothing valid is heard either
+                                * (configured protocols never do) */
 } omni_port_config_t;
 
 /* The defaults for a role: the role's candidate protocols, passive SRXL2, the usual timeouts. */
@@ -65,7 +66,8 @@ omni_port_config_t omni_port_defaults(uint8_t role);
 enum {
     OMNI_EV_NONE = 0,
     OMNI_EV_DETECTION = 1,     /* u.detection: detection state or protocol changed */
-    OMNI_EV_LINK = 2,          /* u.link: valid frames started, or stopped for the link timeout */
+    OMNI_EV_LINK = 2,          /* u.link: valid frames (an RC input: channels) started, or stopped for
+                                * the link timeout */
     OMNI_EV_CHANNELS = 3,      /* channel values arrived: omni_port_channels() */
     OMNI_EV_CRSF_LINK = 4,     /* u.crsf_link */
     OMNI_EV_CRSF_BATTERY = 5,  /* u.crsf_battery */
@@ -122,7 +124,7 @@ enum { OMNI_LINK_NONE = 0, OMNI_LINK_UP = 1, OMNI_LINK_LOST = 2 };
 typedef struct {
     uint8_t detection;         /* OMNI_DETECT_* */
     uint8_t protocol;          /* identified or configured; the leading candidate while detecting */
-    uint8_t link;              /* OMNI_LINK_* */
+    uint8_t link;              /* OMNI_LINK_*; an RC input's follows its channels, not telemetry */
     uint8_t failsafe;          /* OMNI_UNAVAILABLE / OMNI_NO / OMNI_YES, from the last frame */
     uint8_t frame_lost;        /* likewise */
     uint32_t baud;             /* the UART's rate, 0 when not listening with it */
@@ -177,6 +179,7 @@ typedef struct omni_port {
             omni_channels_t ch;
             uint32_t ch_ms[OMNI_MAX_CHANNELS];
             uint32_t ch_seq;
+            uint32_t heard_ms;         /* the last valid frame of any kind */
 #if OMNI_SRXL2
             uint8_t srxl2_on;
 #endif
