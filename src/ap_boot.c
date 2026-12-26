@@ -101,18 +101,25 @@ uint32_t omni_ap_boot_image_crc(const uint8_t* image, uint32_t n, uint32_t fw_si
 
 static uint32_t baud_or_default(uint32_t baud) { return baud ? baud : OMNI_AP_BOOT_BAUD; }
 
-/* Send msg, and take a reply of n data bytes, INSYNC and OK within ms. */
-static int transact(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* msg, uint16_t len, uint8_t* data,
-                    uint16_t n, uint32_t ms)
+/* Send msg, and take a reply of n data bytes, INSYNC and OK within ms; *took_us, how long it took. */
+static int transact_timed(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* msg, uint16_t len, uint8_t* data,
+                          uint16_t n, uint32_t ms, uint32_t* took_us)
 {
     uint8_t rx[64];
     if (n + 2U > sizeof rx) return OMNI_E_ARGUMENT;
     uint16_t got = 0;
     const int r = omni_hal_link_exchange(hw, baud_or_default(baud), msg, len, rx, (uint16_t)(n + 2U), ms * 1000U,
-                                         GAP_US, &got);
+                                         GAP_US, &got, took_us);
     if (r != OMNI_OK) return r;
     if (got == 0U) return OMNI_E_TIMEOUT;
     return omni_ap_boot_reply(rx, got, n, data, NULL);
+}
+
+static int transact(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* msg, uint16_t len, uint8_t* data,
+                    uint16_t n, uint32_t ms)
+{
+    uint32_t took_us;
+    return transact_timed(hw, baud, msg, len, data, n, ms, &took_us);
 }
 
 int omni_ap_boot_sync(const omni_port_hw_t* hw, uint32_t baud, uint32_t timeout_ms)
@@ -120,16 +127,15 @@ int omni_ap_boot_sync(const omni_port_hw_t* hw, uint32_t baud, uint32_t timeout_
     if (!hw) return OMNI_E_ARGUMENT;
     uint8_t msg[2];
     const uint16_t len = omni_ap_boot_command(OMNI_AP_BOOT_GET_SYNC, msg);
-    /* Silence takes SYNC_EVERY_MS.  Noise (the application still talking) ends an attempt at once,
-     * once the four bytes sent and received have passed. */
-    const uint32_t bytes_us = 4U * 10U * 1000000U / baud_or_default(baud);
+    /* By the time each attempt took: silence takes SYNC_EVERY_MS, noise (the application still
+     * talking) from next to nothing up to a little more than that. */
     uint32_t ms = 0, us = 0;
     do {
-        const int r = transact(hw, baud, msg, len, NULL, 0, SYNC_EVERY_MS);
+        uint32_t took_us = 0;
+        const int r = transact_timed(hw, baud, msg, len, NULL, 0, SYNC_EVERY_MS, &took_us);
         if (r == OMNI_OK) return OMNI_OK;
         if (r != OMNI_E_TIMEOUT && r != OMNI_E_RANGE) return r;   /* noise and silence: again */
-        if (r == OMNI_E_TIMEOUT) ms += SYNC_EVERY_MS;
-        else us += bytes_us;
+        us += took_us + 1U;                                       /* rounded up, so that it does end */
         ms += us / 1000U;
         us %= 1000U;
     } while (ms < timeout_ms);

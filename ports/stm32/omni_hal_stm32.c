@@ -1188,8 +1188,10 @@ int omni_hal_link_attach(const omni_port_hw_t* hw)
 void omni_hal_link_release(const omni_port_hw_t* hw) { (void)hw; }
 
 int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
-                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received,
+                           uint32_t* took_us)
 {
+    *took_us = 0;
     (void)hw;
     (void)baud;
     (void)tx;
@@ -1576,21 +1578,24 @@ int omni_hal_onewire_settling(const omni_port_hw_t* hw, uint32_t limit_us, omni_
 typedef struct {
     uint32_t last;
     uint64_t left;
+    uint64_t spent;                           /* by every wait since last was first set */
 } wait_t;
-
-static void wait_start(wait_t* w, uint32_t us)
-{
-    w->last = cycles();
-    w->left = (uint64_t)us * (OMNI_STM32_CPU_HZ / 1000000U);
-}
 
 static bool wait_over(wait_t* w)
 {
     const uint32_t now = cycles();
     const uint32_t d = now - w->last;
     w->last = now;
+    w->spent += d;
     w->left = w->left > d ? w->left - d : 0U;
     return w->left == 0U;
+}
+
+/* From now: what came before counts as spent, not against this wait. */
+static void wait_start(wait_t* w, uint32_t us)
+{
+    (void)wait_over(w);
+    w->left = (uint64_t)us * (OMNI_STM32_CPU_HZ / 1000000U);
 }
 
 static bool link_usable(const omni_port_hw_t* hw, unit_t* u)
@@ -1654,8 +1659,10 @@ static int link_rx(uint32_t b, uint8_t route, uint8_t* rx, uint16_t max_rx, uint
 }
 
 int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_t* tx, uint16_t ntx, uint8_t* rx,
-                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received)
+                           uint16_t max_rx, uint32_t first_us, uint32_t gap_us, uint16_t* received,
+                           uint32_t* took_us)
 {
+    *took_us = 0;
     *received = 0;
     unit_t u;
     if (baud == 0U || (ntx != 0U && !tx) || (max_rx != 0U && !rx)) return OMNI_E_ARGUMENT;
@@ -1702,7 +1709,7 @@ int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_
 #endif
 
     /* Sending: two byte times a byte and a millisecond allowed, what arrives meanwhile kept. */
-    wait_t w;
+    wait_t w = {.last = cycles()};
     wait_start(&w, (uint32_t)((20000000ULL * ntx) / baud) + 1000U);
 #if STM32_USART_V1
     R(b, ISR) = ~USART_ISR_TC;
@@ -1746,6 +1753,8 @@ int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_
 #endif
     usart_clear_errors(b);
     *received = got;
+    (void)wait_over(&w);
+    *took_us = (uint32_t)(w.spent / (OMNI_STM32_CPU_HZ / 1000000U));
     return result;
 }
 #endif /* OMNI_AP_BOOT */

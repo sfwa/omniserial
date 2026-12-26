@@ -267,7 +267,7 @@ defines each function as a macro, a static inline function or an extern function
 | `omni_hal_waveform_start(hw, bit_ns, inverted, clock)`, `_send(hw, compare, n, then_capture)`, `_stop` | DShot: one compare value per bit, then optionally capture the reply |
 | `omni_hal_edges_start(hw, idle_high, clock)`, `_send(hw, intervals, n, reply_edges)`, `_stop` | 4PM: free-running Output Compare Toggle DMA edge trains and deterministic reply capture |
 | `omni_hal_onewire_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)`, `_settling` | half-duplex serial on one pin, the USART's TX pin or the timer pin (ESC bootloaders); optional, `OMNI_ESC_BOOT 0` without it |
-| `omni_hal_link_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got)` | full-duplex serial on the USART's TX and RX pins, blocking (the ArduPilot bootloader); optional, `OMNI_AP_BOOT 0` without it |
+| `omni_hal_link_attach(hw)`, `_release`, `_exchange(hw, baud, tx, n, rx, max, first_us, gap_us, &got, &took_us)` | full-duplex serial on the USART's TX and RX pins, blocking (the ArduPilot bootloader); optional, `OMNI_AP_BOOT 0` without it |
 
 A port's `omni_port_hw_t` names its resources (USART, timer and channel, DMA route, RX, TX and
 capture pins with their alternate functions, board inversion) and carries a `user` pointer for the
@@ -357,7 +357,7 @@ Arm GCC 14.3, `-Os`, Thumb, everything built in, the library and the HAL togethe
 
 | | F0 | F3 | F4 | H7 |
 | --- | --- | --- | --- | --- |
-| Flash (bytes) | 26,484 | 27,426 | 27,654 | 32,677 |
+| Flash (bytes) | 26,492 | 27,548 | 27,784 | 32,925 |
 | RAM besides the ports | 1,608 | 1,608 | 1,608 | 3,976 |
 
 Each port adds 1,496 bytes of RAM, or 596 for an `omni_output_port_t`, with the default rings.
