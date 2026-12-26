@@ -488,11 +488,11 @@ void omni_hal_pulse_stop(const omni_port_hw_t* hw)
 
 #if OMNI_FAMILY == OMNI_FAMILY_H7
 
-/* 24 words = 96 bytes = 3 Cortex-M7 cache lines per route (no false sharing across streams). */
-static uint32_t dma_buf[MAX_ROUTE][24] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
+/* One buffer a route: the frame, then its reply (never both: a reply is handed over before the next
+ * frame is written).  Whole cache lines, and none left dirty: the frame is cleaned before it is sent. */
 /* Reply edges, captured by DMA: DShot reply <= 22 edges, 4PM reply = 18 edges. */
 #define REPLY_EDGES 32U
-static uint32_t reply_buf[MAX_ROUTE][REPLY_EDGES] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
+static uint32_t dma_buf[MAX_ROUTE][REPLY_EDGES] __attribute__((aligned(32), section(OMNI_STM32_DMA_SECTION)));
 static uint8_t route_timer[MAX_ROUTE], route_channel[MAX_ROUTE];
 
 static uint32_t dma_base(uint8_t route)
@@ -663,7 +663,7 @@ static uint32_t edge_reply_stop_locked(tim_state_t* t, uint8_t n, uint8_t* lost_
 
 static void edge_reply_deliver(channel_t* c, uint32_t got, uint8_t lost)
 {
-    const uint32_t* buf = reply_buf[c->route];
+    const uint32_t* buf = dma_buf[c->route];
     if (SCB_CCR & SCB_CCR_DC) {
         for (uintptr_t a = (uintptr_t)buf; a < (uintptr_t)(buf + got); a += 32U) SCB_DCIMVAC = (uint32_t)a;
         __asm__ volatile("dsb" ::: "memory");
@@ -699,7 +699,7 @@ static void edge_tx_finished_locked(tim_state_t* t, uint8_t n, uint32_t primask)
         dma_clear(route);
         REG32(STM32_DMAMUX1 + DMAMUX_CCR(route - 1U)) = DMAMUX_TIM_CH(route_timer[route], n);
         R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (n - 1U);
-        R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)reply_buf[route];
+        R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)dma_buf[route];
         R(d, DMA_SNDTR(s)) = c->reply_edges;
         R(d, DMA_SCR(s)) = DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH |
                            DMA_SCR_TCIE | DMA_SCR_TEIE | DMA_SCR_EN;
@@ -917,7 +917,7 @@ static void reply_capture(tim_state_t* t, uint8_t n)
     }
     dma_clear(route);
     R(d, DMA_SPAR(s)) = t->base + TIM_CCR1 + 4U * (n - 1U);
-    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)reply_buf[route];
+    R(d, DMA_SM0AR(s)) = (uint32_t)(uintptr_t)dma_buf[route];
     R(d, DMA_SNDTR(s)) = REPLY_EDGES;
     R(d, DMA_SCR(s)) = DMA_SCR_MINC | DMA_SCR_PSIZE_32 | DMA_SCR_MSIZE_32 | DMA_SCR_PL_HIGH | DMA_SCR_EN;   /* to memory */
     R(t->base, TIM_CCER) |= (TIM_CCER_CC1E | TIM_CCER_CC1P | TIM_CCER_CC1NP) << ccer_shift(n);
@@ -945,7 +945,7 @@ static void replies_ended(tim_state_t* t)
         /* An edge the DMA did not take in time: the reply is incomplete. */
         const uint8_t lost = (R(t->base, TIM_SR) & (TIM_SR_CC1OF << (n - 1U))) ? OMNI_EDGE_DISCONTINUITY : 0U;
         R(t->base, TIM_SR) = ~(TIM_SR_CC1OF << (n - 1U));
-        const uint32_t* buf = reply_buf[route];
+        const uint32_t* buf = dma_buf[route];
         if (SCB_CCR & SCB_CCR_DC) {
             for (uintptr_t a = (uintptr_t)buf; a < (uintptr_t)(buf + REPLY_EDGES); a += 32U) SCB_DCIMVAC = (uint32_t)a;
             __asm__ volatile("dsb" ::: "memory");
