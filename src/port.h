@@ -156,6 +156,7 @@ typedef struct omni_port {
     uint8_t edge_overflow;     /* edges were dropped; the last one is kept to time the next from */
     uint8_t edge_drop_level, edge_drop_flags;
     uint32_t edge_drop_ticks;
+    uint32_t edge_ms;          /* when the poll last took an edge */
     union {
         struct {
             uint8_t byte[OMNI_RX_RING];

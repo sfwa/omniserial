@@ -735,8 +735,11 @@ static void edges(omni_port_t* p, uint32_t now_ms)
         omni_frame_t f;
         if (omni_detect_edge(&p->m.rx.det, &p->clock, &e, &f)) frame(p, &f, now_ms);
     }
-    if (count != 0U) return;
-    /* Quiet since the last poll: frames that end with a gap end now. */
+    if (count != 0U) p->edge_ms = now_ms;
+    /* However often this is polled, only time makes a line quiet: two polls within one frame must
+     * not cut it in two.  Two ticks on, at least one whole millisecond has passed without an edge,
+     * so a frame or reply that ends with a gap has ended. */
+    if (now_ms - p->edge_ms < 2U) return;
 #if OMNI_DSHOT || OMNI_FOURPM
     if (p->cfg.role == OMNI_ROLE_ACTUATOR) {
 #if OMNI_DSHOT

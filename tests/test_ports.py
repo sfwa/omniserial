@@ -219,6 +219,24 @@ class Detection(unittest.TestCase):
             p.poll(ms)
         self.assertNotEqual(p.status()['detection'], omni.IDENTIFIED)
 
+    def test_fast_polling_keeps_frames_whole(self):
+        """Polled every 2 us, a DShot150 frame (107 us) has polls that find nothing, some just after
+        a tick."""
+        p = self.rc_input(role=omni.ROLE_CONSUMER, protocol=omni.DSHOT)
+        p.poll(0)
+        hz = p.timer_state()['capture_min_hz']
+        edges = [e for k in range(10) for e in
+                 omni.dshot_edges(omni.dshot_frame(48 + k), 150, start_ns=(4 * k + 1) * 1000000 - 10000 * k)]
+        got, i = [], 0
+        for t in range(0, 42000000, 2000):
+            while i < len(edges) and edges[i][0] <= t:
+                p.edge(edges[i][0] * hz // 1000000000, edges[i][1])
+                i += 1
+            p.poll(t // 1000000)
+            got += [e[3] for e in p.events() if e[0] == omni.EV_DSHOT]
+        # The first only marks a gap: a frame is taken once the line has been seen idle.
+        self.assertEqual(got, [49 + k for k in range(9)])
+
     def test_link_lost_keeps_identity(self):
         p = self.rc_input()
         line = Line(p, **SBUS_LINE)
@@ -515,7 +533,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual((t['inverted'], t['then_capture']), (1, 1))
         reply(0x2A5, 1)                                  # eRPM period 0x0A5 << 1
         p.poll(2)
-        p.poll(3)
+        p.poll(4)                                        # quiet for a whole millisecond
         tele = [e for e in p.events() if e[0] == omni.EV_DSHOT_TELEM]
         self.assertEqual(tele[-1][3:5], (0, 0xA5 << 1))
         # EDT: enable six times, the ESC answers with its version.
@@ -523,7 +541,7 @@ class Outputs(unittest.TestCase):
             self.assertEqual(p.L.t_dshot(0, 13, 1, 10 + k), omni.OK)
         reply(0xE02, 20)
         p.poll(21)
-        p.poll(22)
+        p.poll(23)
         evs = p.events()
         edts = [e for e in evs if e[0] == omni.EV_EDT]
         self.assertEqual(edts[-1][3:5], (omni.EDT_ON, 2))
@@ -531,9 +549,10 @@ class Outputs(unittest.TestCase):
         p.L.t_dshot(0, 48, 0, 30)
         reply(0x22D, 30)
         p.poll(31)
-        p.poll(32)
+        p.poll(33)
         tele = [e for e in p.events() if e[0] == omni.EV_DSHOT_TELEM]
         self.assertEqual(tele[-1][3:5], (1, 0x2D))
+        self.assertEqual(p.status()['frames'], 3)
 
     def test_sbus_source(self):
         p = Port(rx_pin=0, role=omni.ROLE_SOURCE, protocol=omni.SBUS)
