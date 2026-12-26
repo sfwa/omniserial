@@ -137,7 +137,7 @@ typedef struct {
 
 /* Classify a 12-bit reply.  Before EDT is confirmed every value is an eRPM period. */
 void omni_dshot_telem(uint16_t value12, bool edt, omni_dshot_telem_t* out);
-/* eRPM * 100 from a period in us (0 when stopped). */
+/* eRPM / 100 from a period in us (0 when stopped). */
 uint32_t omni_dshot_erpm(uint16_t period_us);
 /* An ESC's encoders: a normalised eRPM period (65535 or more: stopped), and an EDT frame. */
 uint16_t omni_dshot_encode_period(uint32_t period_us);

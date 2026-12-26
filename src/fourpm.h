@@ -120,7 +120,7 @@ int omni_fourpm_unpack_telem(const uint8_t frame[OMNI_FOURPM_TELEM_SIZE], omni_f
  * encodes as 0xFFF (stopped). */
 uint16_t omni_fourpm_encode_period(uint32_t period_us);
 uint16_t omni_fourpm_decode_period(uint16_t period_code);
-/* eRPM * 100 from a period in us (0 when stopped). */
+/* eRPM / 100 from a period in us (0 when stopped). */
 uint32_t omni_fourpm_erpm(uint16_t period_us);
 
 /* ---- Wire timing & symmetric encode / decode ----------------------------------------------- */
