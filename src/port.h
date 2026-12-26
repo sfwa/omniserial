@@ -53,7 +53,7 @@ typedef struct {
     uint8_t srxl2_policy;      /* OMNI_SRXL2_PASSIVE, or OMNI_SRXL2_DEVICE to join as srxl2_id */
     uint8_t srxl2_id;          /* device ID: high nibble the type, low nibble the unit */
     uint32_t srxl2_uid;
-    uint16_t link_timeout_ms;  /* no valid frame for this long: link lost */
+    uint16_t link_timeout_ms;  /* no valid frame (RC input: none with channels) for this long: link lost */
     uint8_t redetect;          /* detect again after a lost link, once nothing valid is heard either
                                 * (configured protocols never do) */
 } omni_port_config_t;
@@ -263,7 +263,8 @@ void omni_port_stop(omni_port_t* p);
 
 /* A set of ports may not share pins, USARTs, timer channels or DMA routes, and ports on one timer
  * must agree on its timebase.  OMNI_E_CONFLICT names the second port of the first clash in
- * *culprit. */
+ * *culprit.  Call it once every port is initialised, before enabling interrupts or sending: a port
+ * that is not initialised yet names no resources, so it always passes. */
 int omni_ports_check(omni_port_t* const* ports, unsigned n, unsigned* culprit);
 
 /* Drain what the interrupts delivered, run sessions and the detector, queue events. */

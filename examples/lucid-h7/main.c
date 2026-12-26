@@ -5,7 +5,8 @@
  * one motor at a time.
  *
  * The motors are only ever sent 0 (stop).  A real application arms through its own logic: no
- * omniserial event starts a motor.  Not yet run on hardware.
+ * omniserial event starts a motor.  This example has not run on hardware; the DShot output it uses
+ * has, in airside.
  */
 #include "omni_hal_stm32.h"
 #include "port.h"

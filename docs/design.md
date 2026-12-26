@@ -207,6 +207,8 @@ Keep these properties independently observable:
 
 Do not immediately convert every value to 1,000–2,000 microseconds. DShot commands, packed channel values and physical telemetry have different semantics. Optional normalization belongs above the raw codec and uses a configured mapping.
 
+On an RC input, only packets that carry channels keep the link up. Telemetry and link statistics from a receiver that has lost its transmitter do not.
+
 The application may retain last values for inspection after loss, but they are not fresh commands. A protocol without an explicit failsafe flag reports that flag as unavailable, not false.
 
 ### Resource accounting
@@ -241,6 +243,8 @@ Initial acquisition thresholds are engineering defaults to tune against fixtures
 | DSM | Enough complete packets to resolve channel-ID consistency and 10/11-bit interpretation; remain ambiguous when the observed data does not distinguish them. |
 | SRXL2 | A valid typed CRC16-protected discovery packet can provisionally identify the bus for a timely authorized response; later traffic confirms the session. |
 | CRSF | Repeated structurally valid CRC-protected frames and coherent packet types. |
+
+Protocols with neither checksum nor parity (PWM, OneShot125, PPM and DSM) pass nothing to the application until they are identified: a stray pulse of plausible width on an open wire is not a command. The first channels therefore arrive with the identification, about 140 ms after a 50 Hz PWM signal starts. The others report each valid packet at once.
 
 Identical repeated commands count as useful evidence; movement or changing channel values must not be required. A valid failsafe packet also counts toward identification. These thresholds are not universal detection-time guarantees. Five PWM pulses at 50 Hz require about 100 ms of observation, while startup, RF availability or polling can delay other protocols indefinitely. ArduPilot provides implementation precedent for competing parsers, serial configuration scanning and multi-frame detection of weaker formats. [ArduPilot autodetection], [DSM format detection]
 
@@ -282,7 +286,7 @@ Use separate detection and session states. Identification can precede a usable s
 - Noise or a malformed frame increments diagnostics and invalidates that frame.
 - A capture discontinuity resets affected partial frames and acquisition evidence.
 - Missing traffic marks link/channel freshness as lost; it does not authorize a different protocol or active probe.
-- Reacquisition requires an explicit reset or a configured loss policy. An actuator endpoint must not reinterpret an active session as a different protocol after a few bad frames.
+- Reacquisition requires an explicit reset or a configured loss policy, and under that policy waits until nothing valid is heard: a receiver still sending telemetry keeps its identity. An actuator endpoint must not reinterpret an active session as a different protocol after a few bad frames.
 - Unknown, silent and ambiguous are valid outcomes. No finite passive timeout proves a device is absent or a protocol unsupported.
 
 No detection transition independently enables motor/servo action. Application arming and channel acceptance remain separate from the decision to decode a stream or participate in a valid bus transaction.

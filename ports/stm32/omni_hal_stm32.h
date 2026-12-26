@@ -42,6 +42,11 @@
  * 128-byte buffer for each DMA route timer outputs may use: OMNI_STM32_ROUTE_FIRST and _LAST
  * (default 1 and 16, as OMNI_STM32_DMA() numbers them) narrow the range to the board's own.  A port
  * whose route is outside it is refused.
+ *
+ * H7: bidirectional DShot motors on one timer must be sent within one frame of each other (27 us at
+ * DShot600), so without a task switch between them.  They share the reply window: a later send ends
+ * it for all of them, loses the replies still arriving, and drives those pins while an ESC may be
+ * driving them too.
  */
 #ifndef OMNI_HAL_STM32_H
 #define OMNI_HAL_STM32_H
