@@ -82,11 +82,7 @@ bool omni_ppm_rx_edge(omni_ppm_rx_t* r, const omni_clock_t* c, const omni_edge_t
         r->n = 0;
         r->have_last = 0;
     }
-    if (e->level != r->edge_level) {
-        if (r->have_last) r->marker_ns = omni_ticks_ns(c, omni_ticks(c, r->marker_start, e->ticks));
-        return false;
-    }
-    r->marker_start = e->ticks;
+    if (e->level != r->edge_level) return false;
     if (!r->have_last) {
         r->have_last = 1;
         r->last = e->ticks;

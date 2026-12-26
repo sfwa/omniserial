@@ -140,10 +140,8 @@ typedef struct {
         struct {
 #if OMNI_PULSE
             omni_pulse_rx_t pulse;
-            omni_ppm_rx_t ppm[2];      /* measured from rising, from falling edges */
+            omni_ppm_rx_t ppm;         /* measured from rising edges: either polarity gives the same intervals */
             uint32_t pulse_period_ns;
-            uint8_t pulse_kind;        /* OMNI_PROTO_PWM or ONESHOT125 once seen */
-            uint8_t pulse_inverted;
             uint8_t pulse_prev_ok;     /* the last pulse had a plausible period */
 #endif
 #if OMNI_DSHOT

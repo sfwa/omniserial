@@ -60,8 +60,6 @@ typedef struct {
     uint8_t have_last;
     uint32_t last;             /* ticks of the previous measured edge */
     uint16_t value[OMNI_PPM_MAX_CHANNELS];   /* 0.1 us */
-    uint32_t marker_ns;        /* last marker width seen */
-    uint32_t marker_start;
     omni_diag_t diag;
 } omni_ppm_rx_t;
 
