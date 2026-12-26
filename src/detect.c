@@ -428,7 +428,12 @@ bool omni_detect_edge(omni_detect_t* d, const omni_clock_t* c, const omni_edge_t
                 pl.period_ok = pl.period_ns >= prof->min_period * 1000U && pl.period_ns <= prof->max_period * 1000U;
                 /* The first pulse has no period; later ones must have a plausible one twice running
                  * (in PPM-sum only the pulse after the sync gap has a PWM-like period). */
-                const bool steady = pl.period_ok && d->u.edge.pulse_prev_ok;
+                const uint32_t was = d->u.edge.pulse_period_ns;
+                const uint32_t change = pl.period_ns > was ? pl.period_ns - was : was - pl.period_ns;
+                const bool steady = pl.period_ok && d->u.edge.pulse_prev_ok && change <= was / 16U;
+                d->u.edge.pulse_period_ns = pl.period_ns;
+                /* Evidence is a run of steady pulses: one that is not starts it again. */
+                if (!steady && !d->locked) d->evidence[p] = 0;
                 d->u.edge.pulse_prev_ok = pl.period_ok;
                 if (steady || pl.period_ns == 0U) {
                     if (steady) credit(d, p);

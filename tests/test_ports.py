@@ -261,6 +261,72 @@ class Detection(unittest.TestCase):
                 p.poll(ms)
             self.assertEqual(p.status()['detection'], omni.UNKNOWN if redetect else omni.IDENTIFIED)
 
+    def test_stray_pulses_are_not_channels(self):
+        """PWM and PPM frames carry no check: stray edges can look like one, and must not reach the
+        application as stick positions."""
+        import random
+        rng = random.Random(7)
+        signals = [[(5000000, 0), (12000000, 1), (13500000, 0), (40000000, 1), (41400000, 0)]]
+        for mean_us in (100, 300, 1000, 3000, 10000) * 3:              # a floating pin
+            edges, t, level = [], 0, 1
+            while t < 1000000000:
+                t += int(rng.expovariate(1 / (mean_us * 1000.0)))
+                level ^= 1
+                edges.append((t, level))
+            signals.append(edges)
+        for k, edges in enumerate(signals):
+            omni.reset()
+            p = self.rc_input()
+            line = Line(p)
+            line.edges(edges)
+            evs = run_line(p, line, 1000)
+            self.assertFalse({omni.EV_CHANNELS, omni.EV_PULSE, omni.EV_LINK} & set(ev_types(evs)), k)
+            self.assertEqual((p.channels()[0], p.status()['link']), (0, omni.LINK_NONE), k)
+
+    def test_unchecked_protocols_wait_for_identification(self):
+        def pwm(line):
+            line.edges([e for k in range(60) for e in ((k * 20000000 + 1000, 1), (k * 20000000 + 1501000, 0))])
+
+        def ppm(line):
+            t = 1000
+            for _ in range(60):
+                for w in [1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 10900]:
+                    line.edges([(t, 0), (t + 300000, 1)])
+                    t += w * 1000
+
+        def dsm(line):
+            line.baud = 115200
+            for k in range(100):
+                line.send(k * 11000000, omni.dsm_frame([(i, 1024) for i in range(7)]))
+
+        for name, proto in ((pwm, omni.PWM), (ppm, omni.PPM), (dsm, omni.DSM)):
+            omni.reset()
+            p = self.rc_input()
+            line = Line(p, **PLAIN)
+            name(line)
+            evs = run_line(p, line, 1100)
+            self.assertIn(omni.EV_CHANNELS, ev_types(evs), proto)
+            identified = [e[2] for e in evs if e[0] == omni.EV_DETECTION and e[3:5] == (omni.IDENTIFIED, proto)][0]
+            for e in evs:
+                if e[0] in (omni.EV_CHANNELS, omni.EV_PULSE, omni.EV_LINK):
+                    self.assertGreaterEqual(e[2], identified, proto)
+                    self.assertEqual(e[1], proto)
+
+    def test_pwm_needs_a_steady_period(self):
+        """Pulses of the right width at any spacing are not PWM; an analogue receiver's jitter is."""
+        import random
+        rng = random.Random(5)
+        for jitter, expect in ((0.5, omni.LINK_NONE), (0.02, omni.LINK_UP)):
+            omni.reset()
+            p = self.rc_input()
+            line = Line(p)
+            t = 1000000.0
+            while t < 1900000000:
+                line.edges([(int(t), 1), (int(t) + 1500000, 0)])
+                t += 20000000 * (1 + rng.uniform(-jitter, jitter))
+            run_line(p, line, 1900)
+            self.assertEqual(p.status()['link'], expect, jitter)
+
     def test_link_lost_keeps_identity(self):
         p = self.rc_input()
         line = Line(p, **SBUS_LINE)

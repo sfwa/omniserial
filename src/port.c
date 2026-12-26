@@ -359,6 +359,10 @@ static void srxl2_packet(omni_port_t* p, const uint8_t* pkt, uint8_t n, uint32_t
 
 static void frame(omni_port_t* p, omni_frame_t* f, uint32_t now_ms)
 {
+    /* PWM, PPM and DSM frames carry no check, so stray edges or bytes can look like one: nothing
+     * from them until the protocol is identified. */
+    if (!p->m.rx.det.locked && (OMNI_PROTO_BIT(f->protocol) & (OMNI_PROTOS_PULSE | OMNI_PROTO_BIT(OMNI_PROTO_DSM))))
+        return;
     p->status.protocol = f->protocol;      /* events from this frame carry its protocol */
     p->m.rx.heard_ms = now_ms;
     /* A receiver that has lost its transmitter goes on sending link statistics and handshakes: only
