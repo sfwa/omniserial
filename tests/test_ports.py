@@ -554,6 +554,28 @@ class Outputs(unittest.TestCase):
         self.assertEqual(tele[-1][3:5], (1, 0x2D))
         self.assertEqual(p.status()['frames'], 3)
 
+    def test_reply_handed_over_inside_the_next_send(self):
+        """What ports/stm32 does when a send comes before its reply window has closed."""
+        p = Port(usart=0, role=omni.ROLE_ACTUATOR, protocol=omni.DSHOT_BIDIR, rate=300, dma=1)
+        edges = omni.dshot_reply_edges(0x2A5, 1e6 / 300 * 4 / 5)
+        sends = [0]
+
+        def hand_over():
+            if sends[0]:                                 # nothing before the first send
+                for t, level in edges:
+                    p.edge(int((sends[0] * 200000 + t) * 48 // 1000), level)
+            sends[0] += 1
+
+        callback = omni.CALLBACK(hand_over)
+        p.L.host_waveform_on_send(3, callback)
+        got = 0
+        for k in range(50):                              # a send every 200 us
+            self.assertEqual(p.L.t_dshot(0, 1000, 0, k // 5), omni.OK)
+            p.poll(k // 5)
+            got += len([e for e in p.events() if e[0] == omni.EV_DSHOT_TELEM and e[3:5] == (0, 0xA5 << 1)])
+        p.L.host_waveform_on_send(3, omni.CALLBACK())
+        self.assertEqual(got, 49)
+
     def test_sbus_source(self):
         p = Port(rx_pin=0, role=omni.ROLE_SOURCE, protocol=omni.SBUS)
         self.assertEqual(p.result, omni.OK)

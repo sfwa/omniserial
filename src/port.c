@@ -857,8 +857,9 @@ int omni_port_dshot(omni_port_t* p, uint16_t value, bool telemetry, uint32_t now
     const int r = omni_hal_waveform_send(p->hw, p->m.out.proto.dshot.compare, 17, bidir);
     if (r != OMNI_OK) return r;
     if (bidir) {
-        discard_rx(p);
-        p->m.out.reply_n = 0;
+        /* If the HAL handed over the previous reply while leaving its window, decode it. */
+        edges(p, now_ms);
+        dshot_reply(p, now_ms);
         const uint8_t before = p->m.out.proto.dshot.edt.state;
         omni_edt_sent(&p->m.out.proto.dshot.edt, value);
         if (p->m.out.proto.dshot.edt.state != before) event(p, OMNI_EV_EDT, now_ms)->u.edt = p->m.out.proto.dshot.edt;

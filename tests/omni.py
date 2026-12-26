@@ -60,6 +60,9 @@ def build():
 _lib = None
 
 
+CALLBACK = ctypes.CFUNCTYPE(None)
+
+
 def lib():
     global _lib
     if _lib is None:
@@ -143,6 +146,7 @@ def lib():
         L.host_compare.argtypes = [ctypes.c_int, u16p]
         L.host_take_tx.argtypes = [ctypes.c_int, u8p, ctypes.c_int]
         L.host_refuse.argtypes = [ctypes.c_int, ctypes.c_int]
+        L.host_waveform_on_send.argtypes = [ctypes.c_int, CALLBACK]
         L.omni_crc8_d5.argtypes = [ctypes.c_uint8, ctypes.c_char_p, ctypes.c_size_t]
         L.omni_crc8_d5.restype = ctypes.c_uint8
         L.omni_crc8_07.argtypes = [ctypes.c_uint8, ctypes.c_char_p, ctypes.c_size_t]
