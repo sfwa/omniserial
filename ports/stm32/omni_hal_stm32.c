@@ -849,11 +849,13 @@ void omni_stm32_dma_irq(uint8_t route)
     if (n < 1U || n > 4U) return;
     channel_t* c = &t->ch[n - 1U];
     if (c->state == C_SENDING) {
-        /* The last value (0: idle) is loaded; the last bit ends at the next update. */
-        R(t->base, TIM_DIER) &= ~(TIM_DIER_CC1DE << (n - 1U));
-        c->state = C_ENDING;
+        /* The last value (0: idle) is loaded; the last bit ends at the next update.  In one piece:
+         * the timer's vector may have the higher priority. */
+        const uint32_t primask = irq_off();
         R(t->base, TIM_SR) = ~TIM_SR_UIF;
-        R(t->base, TIM_DIER) |= TIM_DIER_UIE;
+        c->state = C_ENDING;
+        R(t->base, TIM_DIER) = (R(t->base, TIM_DIER) & ~(TIM_DIER_CC1DE << (n - 1U))) | TIM_DIER_UIE;
+        irq_restore(primask);
         return;
     }
     if (c->state == C_EDGE_SEND) {
@@ -950,20 +952,32 @@ static void replies_ended(tim_state_t* t)
     }
 }
 
-/* Frames that have ended: done, and once none on the timer is still sending, the replies. */
+/* At an update: frames that have ended are done, and once none on the timer is still sending, the
+ * replies. */
 static void frames_ended(tim_state_t* t)
 {
-    bool sending = false, reply = false;
+    bool ended[4], sending = false, reply = false;
+    /* In one piece, as the DMA's vector may have the higher priority.  It clears the update flag
+     * when a frame has one bit to go: with the flag still set, every ending frame has ended; with
+     * it clear, the next update ends them all.  The update interrupt it turned on must stay on. */
+    const uint32_t primask = irq_off();
+    if (!(R(t->base, TIM_SR) & TIM_SR_UIF)) {
+        irq_restore(primask);
+        return;
+    }
+    R(t->base, TIM_SR) = ~TIM_SR_UIF;
     for (uint8_t n = 1; n <= 4U; n++) {
         channel_t* c = &t->ch[n - 1U];
-        if (c->state == C_ENDING) {
-            c->state = C_IDLE;
-            omni_port_tx_done(c->port);
-        }
+        ended[n - 1U] = c->state == C_ENDING;
+        if (c->state == C_ENDING) c->state = C_IDLE;
         if (c->state == C_SENDING) sending = true;
         if (c->state == C_IDLE && c->then_capture) reply = true;
     }
     R(t->base, TIM_DIER) &= ~TIM_DIER_UIE;   /* the last channel to finish turns it on again */
+    irq_restore(primask);
+    for (uint8_t n = 1; n <= 4U; n++) {
+        if (ended[n - 1U]) omni_port_tx_done(t->ch[n - 1U].port);
+    }
     if (sending || !reply) return;
     /* Every channel wanting a reply listens for one window, counted from 0 so the edges' counter
      * values are their times since the frame ended; its update hands them over. */
@@ -1093,11 +1107,11 @@ void omni_stm32_timer_irq(uint8_t timer)
         }
         omni_port_rx_edge(c->port, ticks, c->level, flags);
     }
-    if (wrapped) {
+    if (wrapped && t->mode == T_WAVEFORM && !t->replying) {
+        frames_ended(t);                       /* clears the flag itself */
+    } else if (wrapped) {
         R(b, TIM_SR) = ~TIM_SR_UIF;
-        if (t->mode == T_WAVEFORM && !t->replying) {
-            frames_ended(t);
-        } else if (t->mode == T_WAVEFORM) {
+        if (t->mode == T_WAVEFORM) {
             replies_ended(t);
         } else {
             t->hi += t->span;
