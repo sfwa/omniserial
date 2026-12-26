@@ -616,6 +616,7 @@ uint32_t host_onewire_baud(void) { return ow.baud; }
 
 static struct {
     int on, booted, deaf;              /* deaf: GET_SYNCs to ignore, as before a reset finishes */
+    int chatter;                       /* exchanges the application still talks through */
     uint32_t bl_rev, board_id, board_rev, fw_size;
     uint8_t flash[AP_FLASH];
     uint8_t stuck[AP_FLASH];
@@ -770,6 +771,12 @@ int omni_hal_link_exchange(const omni_port_hw_t* hw, uint32_t baud, const uint8_
     if (ntx > ap.max_ntx) ap.max_ntx = ntx;
     if (!ap.on) return OMNI_OK;
     ap.out_n = 0;
+    if (ap.chatter > 0) {
+        ap.chatter--;
+        memset(rx, 0xFD, max_rx);
+        *received = max_rx;
+        return OMNI_OK;
+    }
     for (uint16_t i = 0; i < ntx; i++) ap_byte(tx[i]);
     const uint16_t n = ap.out_n < max_rx ? (uint16_t)ap.out_n : max_rx;
     memcpy(rx, ap.out, n);
@@ -790,6 +797,8 @@ void host_link_emulate(uint32_t board_id, uint32_t fw_size, int deaf)
     ap.deaf = deaf;
 }
 
+/* The device talks through the next n exchanges, whatever it is asked. */
+void host_link_chatter(int n) { ap.chatter = n; }
 void host_link_off(void) { memset(&ap, 0, sizeof ap); }
 void host_link_flash_get(uint32_t at, uint8_t* out, int n) { memcpy(out, ap.flash + at, (size_t)n); }
 void host_link_flash_set(uint32_t at, const uint8_t* data, int n) { memcpy(ap.flash + at, data, (size_t)n); }

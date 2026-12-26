@@ -94,6 +94,15 @@ class Bootloader(unittest.TestCase):
         self.assertEqual(L.t_ap_sync(500), omni.E_TIMEOUT)            # nothing there
         self.assertEqual(L.host_link_exchanges(), 10)                 # every 50 ms
 
+    def test_sync_through_an_application_still_talking(self):
+        """Noise ends an attempt at once, so it must count for the time it took and no more."""
+        L.host_link_chatter(500)                                      # 0.17 s of it at 115200
+        self.assertEqual(L.t_ap_sync(1000), omni.OK)
+        self.assertEqual(L.host_link_exchanges(), 501)
+        L.host_link_chatter(1 << 30)                                  # and it does give up
+        self.assertEqual(L.t_ap_sync(1000), omni.E_TIMEOUT)
+        self.assertAlmostEqual((L.host_link_exchanges() - 501) * 40 / 115200, 1.0, delta=0.01)
+
     def test_reflash(self):
         image = bytes((i * 7 + 3) & 0xFF for i in range(70001))       # odd length: padded
         self.assertEqual(L.t_ap_sync(1000), omni.OK)

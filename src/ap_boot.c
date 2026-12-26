@@ -120,12 +120,20 @@ int omni_ap_boot_sync(const omni_port_hw_t* hw, uint32_t baud, uint32_t timeout_
     if (!hw) return OMNI_E_ARGUMENT;
     uint8_t msg[2];
     const uint16_t len = omni_ap_boot_command(OMNI_AP_BOOT_GET_SYNC, msg);
-    for (uint32_t waited = 0;; waited += SYNC_EVERY_MS) {
+    /* Silence takes SYNC_EVERY_MS.  Noise (the application still talking) ends an attempt at once,
+     * once the four bytes sent and received have passed. */
+    const uint32_t bytes_us = 4U * 10U * 1000000U / baud_or_default(baud);
+    uint32_t ms = 0, us = 0;
+    do {
         const int r = transact(hw, baud, msg, len, NULL, 0, SYNC_EVERY_MS);
         if (r == OMNI_OK) return OMNI_OK;
         if (r != OMNI_E_TIMEOUT && r != OMNI_E_RANGE) return r;   /* noise and silence: again */
-        if (waited + SYNC_EVERY_MS >= timeout_ms) return OMNI_E_TIMEOUT;
-    }
+        if (r == OMNI_E_TIMEOUT) ms += SYNC_EVERY_MS;
+        else us += bytes_us;
+        ms += us / 1000U;
+        us %= 1000U;
+    } while (ms < timeout_ms);
+    return OMNI_E_TIMEOUT;
 }
 
 int omni_ap_boot_get_device_word(const omni_port_hw_t* hw, uint32_t baud, uint8_t param, uint32_t* value)
