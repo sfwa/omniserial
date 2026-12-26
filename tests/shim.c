@@ -266,7 +266,7 @@ int t_dshot_reply_edges(const uint32_t* ticks, const uint8_t* levels, int n, uin
                         uint16_t* value)
 {
     omni_edge_t e[32];
-    const omni_clock_t c = {hz, 1, 32};
+    const omni_clock_t c = {hz, 1, 32, 0};
     for (int k = 0; k < n && k < 32; k++) {
         e[k].ticks = ticks[k];
         e[k].level = levels[k];
@@ -279,7 +279,7 @@ int t_dshot_reply_edges(const uint32_t* ticks, const uint8_t* levels, int n, uin
 int t_dshot_rx(const uint32_t* ticks, const uint8_t* levels, int n, uint32_t hz, uint32_t* out, int max)
 {
     omni_dshot_rx_t r;
-    const omni_clock_t c = {hz, 1, 32};
+    const omni_clock_t c = {hz, 1, 32, 0};
     omni_dshot_rx_reset(&r);
     int frames = 0;
     for (int k = 0; k <= n && frames < max; k++) {
@@ -365,7 +365,7 @@ int t_fourpm_decode_edges(const uint32_t* ticks, const uint8_t* levels, const ui
                         uint8_t bits, uint8_t scale, uint8_t* frame_out, uint8_t expected_bytes)
 {
     omni_edge_t e[32];
-    const omni_clock_t c = {hz, 1, bits};
+    const omni_clock_t c = {hz, 1, bits, 0};
     for (int k = 0; k < n && k < 32; k++) {
         e[k].ticks = ticks[k];
         e[k].level = levels[k];
@@ -387,7 +387,7 @@ int t_fourpm_rx(const uint32_t* ticks, const uint8_t* levels, const uint8_t* fla
               uint8_t scale, uint32_t* out, int max, uint32_t diag[4])
 {
     omni_fourpm_rx_t r;
-    const omni_clock_t c = {hz, 1, bits};
+    const omni_clock_t c = {hz, 1, bits, 0};
     omni_fourpm_rx_reset(&r, scale);
     int frames = 0;
     for (int k = 0; k <= n && frames < max; k++) {

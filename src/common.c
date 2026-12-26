@@ -36,3 +36,10 @@ uint16_t omni_channel_us(uint8_t encoding, uint16_t v)
         return 0;
     }
 }
+
+uint32_t omni_ticks_ns(const omni_clock_t* c, uint32_t ticks)
+{
+    const uint64_t ns = c->ns_q20 ? ((uint64_t)ticks * c->ns_q20 + (1U << 19)) >> 20
+                                  : ((uint64_t)ticks * 1000000000U + c->hz / 2U) / c->hz;
+    return ns > 0xFFFFFFFFU ? 0xFFFFFFFFU : (uint32_t)ns;
+}

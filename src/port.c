@@ -244,6 +244,8 @@ static int listen_to(omni_port_t* p, uint8_t listen, uint8_t profile, uint32_t n
         if (r == OMNI_OK) p->status.baud = c.baud;
     } else if (listen == OMNI_LISTEN_EDGES) {
         r = omni_hal_capture_start(hw, capture_hz(p), &p->clock);
+        /* 1 MHz and faster: under 2^30, so any 32-bit count stays under 2^62. */
+        p->clock.ns_q20 = p->clock.hz >= 1000000U ? (uint32_t)((((uint64_t)1000000000U << 20) + p->clock.hz / 2U) / p->clock.hz) : 0U;
     }
     if (r != OMNI_OK) {
         p->listen = OMNI_LISTEN_NONE;

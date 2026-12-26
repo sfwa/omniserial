@@ -56,7 +56,7 @@ bool omni_pulse_rx_edge(omni_pulse_rx_t* r, const omni_clock_t* c, const omni_ed
     }
     if (!r->have_lead) return false;
     const omni_pulse_profile_t* p = r->profile;
-    out->width_ns = omni_ticks_ns(c, omni_ticks(c, r->lead, e->ticks));
+    out->width_ns = e->level ? r->low_ns : r->high_ns;      /* the phase that just ended */
     out->period_ns = r->have_prev ? omni_ticks_ns(c, omni_ticks(c, r->prev_lead, r->lead)) : 0U;
     out->width_ok = out->width_ns >= p->min_width * 1000UL && out->width_ns <= p->max_width * 1000UL;
     out->period_ok = out->period_ns >= p->min_period * 1000UL && out->period_ns <= p->max_period * 1000UL &&

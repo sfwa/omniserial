@@ -43,6 +43,7 @@ typedef struct {
     uint32_t hz;
     uint16_t epoch;
     uint8_t bits;              /* counter width: differences are taken modulo 2^bits */
+    uint32_t ns_q20;           /* nanoseconds per tick * 2^20, filled in by the port layer (0: divide) */
 } omni_clock_t;
 
 #define OMNI_EDGE_GAP 1U               /* longer than the counter's span since the previous edge */
@@ -61,12 +62,8 @@ static inline uint32_t omni_ticks(const omni_clock_t* c, uint32_t from, uint32_t
     return c->bits >= 32U ? d : d & ((1U << c->bits) - 1U);
 }
 
-/* Nanoseconds, rounded, saturating at 2^32 - 1. */
-static inline uint32_t omni_ticks_ns(const omni_clock_t* c, uint32_t ticks)
-{
-    const uint64_t ns = ((uint64_t)ticks * 1000000000U + c->hz / 2U) / c->hz;
-    return ns > 0xFFFFFFFFU ? 0xFFFFFFFFU : (uint32_t)ns;
-}
+/* Nanoseconds, rounded, saturating at 2^32 - 1: by ns_q20 when the clock has it, else a 64-bit division. */
+uint32_t omni_ticks_ns(const omni_clock_t* c, uint32_t ticks);
 
 /* ---- UART --------------------------------------------------------------------------------- */
 
