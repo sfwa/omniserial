@@ -450,12 +450,13 @@ int omni_hal_pulse_start(const omni_port_hw_t* hw, uint32_t period_ns, bool acti
 {
     unit_t u;
     if (hw->timer >= MAX_TIMER || !timer_unit(hw->timer, &u)) return OMNI_E_UNSUPPORTED;
-    /* A 1 MHz count: widths in microseconds, periods to 65.5 ms on any counter. */
-    const uint32_t clk = OMNI_STM32_TIMER_HZ(u.bus);
-    const uint32_t period = period_ns / 1000U;
-    if (clk % 1000000U != 0U || period < 2U || period > 0x10000U) return OMNI_E_UNSUPPORTED;
+    /* The fastest count whose period fits 16 bits, so that a OneShot125 pulse has thousands of
+     * steps.  Channels with one period get one count, and can share a timer. */
+    if (period_ns < 2000U || period_ns > 65536000U) return OMNI_E_UNSUPPORTED;
+    const uint32_t ticks = omni_ns_ticks(period_ns, OMNI_STM32_TIMER_HZ(u.bus));
+    const uint32_t psc = (ticks - 1U) >> 16;
     tim_state_t* t;
-    const int r = timer_claim(hw, T_PWM, clk / 1000000U - 1U, period - 1U, &t);
+    const int r = timer_claim(hw, T_PWM, psc, ticks / (psc + 1U) - 1U, &t);
     if (r != OMNI_OK) return r;
     const uint8_t n = hw->channel;
     R(t->base, TIM_CCR1 + 4U * (n - 1U)) = 0;
