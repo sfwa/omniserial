@@ -235,7 +235,9 @@ void omni_stm32_uart_irq(uint8_t usart)
     }
     if (sr & USART_ISR_IDLE) {
 #if STM32_USART_V1
-        (void)R(b, RDR);
+        /* Reading SR then DR clears it.  Done above if a byte came too: a second read could take
+         * the next byte. */
+        if (!(sr & (USART_ISR_RXNE | USART_ISR_ORE))) (void)R(b, RDR);
 #else
         R(b, USART_ICR) = USART_ICR_IDLECF;
 #endif
