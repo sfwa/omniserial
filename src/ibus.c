@@ -121,14 +121,14 @@ int omni_ibus_parse(omni_ibus_parser_t* p, uint8_t byte, uint8_t flags, omni_ibu
     }
     if (flags & (OMNI_RX_IDLE | OMNI_RX_OVERRUN | OMNI_RX_RESTART)) {
         /* Packets are sent whole; a gap ends whatever was being assembled. */
-        if (p->n && (flags & OMNI_RX_IDLE)) OMNI_COUNT(p->diag.framing_errors);
-        else if (p->n) OMNI_COUNT(p->diag.discontinuities);
-        if (flags & OMNI_RX_OVERRUN) OMNI_COUNT(p->diag.overruns);
+        if (p->n && (flags & OMNI_RX_IDLE)) OMNI_DIAG(p, framing_errors);
+        else if (p->n) OMNI_DIAG(p, discontinuities);
+        if (flags & OMNI_RX_OVERRUN) OMNI_DIAG(p, overruns);
         p->n = 0;
         p->damaged = 0;
     }
     if (p->n == 0U && !length_ok(byte)) {
-        OMNI_COUNT(p->diag.resyncs);
+        OMNI_DIAG(p, resyncs);
         return OMNI_IBUS_NONE;
     }
     if (flags & OMNI_RX_ERRORS) p->damaged = 1;
@@ -136,7 +136,7 @@ int omni_ibus_parse(omni_ibus_parser_t* p, uint8_t byte, uint8_t flags, omni_ibu
     while (p->n >= 2U && p->n >= p->buf[0]) {
         const uint8_t len = p->buf[0];
         if (!p->damaged && sum_ok(p->buf, len)) {
-            OMNI_COUNT(p->diag.frames);
+            OMNI_DIAG(p, frames);
             p->consumed = len;
             out->length = len;
             out->command = (uint8_t)(p->buf[1] & 0xF0U);
@@ -146,16 +146,16 @@ int omni_ibus_parse(omni_ibus_parser_t* p, uint8_t byte, uint8_t flags, omni_ibu
             if (len == OMNI_IBUS_RC_SIZE && p->buf[1] == 0x40U) return OMNI_IBUS_RC;
             if (out->command >= OMNI_IBUS_DISCOVER && out->command <= OMNI_IBUS_MEASURE && out->address)
                 return len == 4U ? OMNI_IBUS_POLL : OMNI_IBUS_REPLY;
-            OMNI_COUNT(p->diag.opaque);
+            OMNI_DIAG(p, opaque);
             return OMNI_IBUS_OTHER;
         }
-        if (p->damaged) OMNI_COUNT(p->diag.framing_errors);
-        else OMNI_COUNT(p->diag.checksum_errors);
+        if (p->damaged) OMNI_DIAG(p, framing_errors);
+        else OMNI_DIAG(p, checksum_errors);
         p->damaged = 0;
         /* Look for the next plausible length byte. */
         uint8_t i = 1;
         while (i < p->n && !length_ok(p->buf[i])) i++;
-        OMNI_COUNT(p->diag.resyncs);
+        OMNI_DIAG(p, resyncs);
         drop(p, i);
     }
     return OMNI_IBUS_NONE;

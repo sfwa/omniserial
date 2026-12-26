@@ -27,7 +27,7 @@ void omni_pulse_rx_reset(omni_pulse_rx_t* r, const omni_pulse_profile_t* profile
 bool omni_pulse_rx_edge(omni_pulse_rx_t* r, const omni_clock_t* c, const omni_edge_t* e, omni_pulse_t* out)
 {
     if (e->flags & OMNI_EDGE_DISCONTINUITY) {
-        OMNI_COUNT(r->diag.discontinuities);
+        OMNI_DIAG(r, discontinuities);
         r->have_edge = r->have_lead = r->have_prev = 0;
     }
     if (e->flags & OMNI_EDGE_GAP) r->have_lead = r->have_prev = 0;   /* no width or period across it */
@@ -61,8 +61,8 @@ bool omni_pulse_rx_edge(omni_pulse_rx_t* r, const omni_clock_t* c, const omni_ed
     out->width_ok = out->width_ns >= p->min_width * 1000UL && out->width_ns <= p->max_width * 1000UL;
     out->period_ok = out->period_ns >= p->min_period * 1000UL && out->period_ns <= p->max_period * 1000UL &&
                      out->period_ns > out->width_ns;
-    if (out->width_ok) OMNI_COUNT(r->diag.frames);
-    else OMNI_COUNT(r->diag.framing_errors);
+    if (out->width_ok) OMNI_DIAG(r, frames);
+    else OMNI_DIAG(r, framing_errors);
     return true;
 }
 
@@ -77,7 +77,7 @@ bool omni_ppm_rx_edge(omni_ppm_rx_t* r, const omni_clock_t* c, const omni_edge_t
                       bool* consistent)
 {
     if (e->flags & OMNI_EDGE_DISCONTINUITY) {
-        if (r->n) OMNI_COUNT(r->diag.discontinuities);
+        if (r->n) OMNI_DIAG(r, discontinuities);
         r->started = 0;
         r->n = 0;
         r->have_last = 0;
@@ -104,10 +104,10 @@ bool omni_ppm_rx_edge(omni_ppm_rx_t* r, const omni_clock_t* c, const omni_edge_t
             out->frame_lost = OMNI_UNAVAILABLE;
             *consistent = r->n == r->last_count;
             r->last_count = r->n;
-            OMNI_COUNT(r->diag.frames);
+            OMNI_DIAG(r, frames);
             done = true;
         } else if (r->started) {
-            OMNI_COUNT(r->diag.framing_errors);
+            OMNI_DIAG(r, framing_errors);
         }
         r->started = 1;
         r->n = 0;
@@ -116,7 +116,7 @@ bool omni_ppm_rx_edge(omni_ppm_rx_t* r, const omni_clock_t* c, const omni_edge_t
     if (!r->started) return false;
     if (us < p->min_channel * 10UL || us > p->max_channel * 10UL || r->n >= OMNI_PPM_MAX_CHANNELS) {
         /* Not a channel: wait for the next sync gap. */
-        OMNI_COUNT(r->diag.framing_errors);
+        OMNI_DIAG(r, framing_errors);
         r->started = 0;
         r->n = 0;
         return false;

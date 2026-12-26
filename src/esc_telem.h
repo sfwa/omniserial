@@ -41,7 +41,9 @@ typedef struct {
     uint8_t pending;           /* ESC asked, or OMNI_ESC_UNKNOWN */
     uint32_t asked_ms;
     uint16_t window_ms;        /* a reply after this long is not attributed (default 10 ms) */
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_esc_parser_t;
 
 void omni_esc_reset(omni_esc_parser_t* p);

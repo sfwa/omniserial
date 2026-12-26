@@ -99,7 +99,9 @@ typedef struct {
     uint8_t in_pulse;
     uint8_t synced;            /* a gap has been seen: edges are at known alignment */
     uint8_t have_last;
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_dshot_rx_t;
 
 void omni_dshot_rx_reset(omni_dshot_rx_t* r);

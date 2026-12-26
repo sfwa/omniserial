@@ -35,7 +35,9 @@ typedef struct {
     uint8_t have_edge, have_lead, have_prev;
     uint32_t edge, lead, prev_lead;    /* ticks */
     uint32_t high_ns, low_ns;  /* last phase durations, for AUTO */
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_pulse_rx_t;
 
 void omni_pulse_rx_reset(omni_pulse_rx_t* r, const omni_pulse_profile_t* profile, uint8_t active);
@@ -60,7 +62,9 @@ typedef struct {
     uint8_t have_last;
     uint32_t last;             /* ticks of the previous measured edge */
     uint16_t value[OMNI_PPM_MAX_CHANNELS];   /* 0.1 us */
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_ppm_rx_t;
 
 /* edge_level: 1 to measure between rising edges, 0 between falling edges.  The values are the

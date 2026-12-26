@@ -73,7 +73,7 @@ static bool finish(omni_dshot_rx_t* r, const omni_clock_t* c, omni_dshot_rx_fram
     const uint8_t pulses = r->pulses;
     r->pulses = 0;
     if (pulses != 16U) {
-        if (pulses) OMNI_COUNT(r->diag.framing_errors);
+        if (pulses) OMNI_DIAG(r, framing_errors);
         return false;
     }
     const uint32_t period = (r->start[15] + 7U) / 15U;
@@ -84,21 +84,21 @@ static bool finish(omni_dshot_rx_t* r, const omni_clock_t* c, omni_dshot_rx_fram
         const uint32_t w8 = r->width[i] * 8U;
         const bool one = w8 > period * 9U / 2U;
         if (one ? (w8 < period * 5U || w8 > period * 7U) : (w8 < period * 2U || w8 > period * 4U)) {
-            OMNI_COUNT(r->diag.framing_errors);
+            OMNI_DIAG(r, framing_errors);
             return false;
         }
         frame = (uint16_t)((unsigned)frame << 1 | (one ? 1U : 0U));
     }
     if (!rate) {
-        OMNI_COUNT(r->diag.framing_errors);
+        OMNI_DIAG(r, framing_errors);
         return false;
     }
     out->frame = frame;
     out->rate = rate;
     out->inverted = r->active == 0U;
     out->checksum_ok = omni_dshot_unpack(frame, out->inverted, &out->cmd) == OMNI_OK;
-    if (out->checksum_ok) OMNI_COUNT(r->diag.frames);
-    else OMNI_COUNT(r->diag.checksum_errors);
+    if (out->checksum_ok) OMNI_DIAG(r, frames);
+    else OMNI_DIAG(r, checksum_errors);
     return true;
 }
 
@@ -106,7 +106,7 @@ bool omni_dshot_rx_edge(omni_dshot_rx_t* r, const omni_clock_t* c, const omni_ed
 {
     bool done = false;
     if (e->flags & OMNI_EDGE_DISCONTINUITY) {
-        if (r->pulses || r->in_pulse) OMNI_COUNT(r->diag.discontinuities);
+        if (r->pulses || r->in_pulse) OMNI_DIAG(r, discontinuities);
         r->pulses = 0;
         r->in_pulse = 0;
         r->synced = 0;
@@ -117,7 +117,7 @@ bool omni_dshot_rx_edge(omni_dshot_rx_t* r, const omni_clock_t* c, const omni_ed
     if (r->have_last && ((e->flags & OMNI_EDGE_GAP) || omni_ticks(c, r->last, e->ticks) > gap_ticks(r, c))) {
         if (r->in_pulse) {
             /* A "pulse" as long as a gap: the line was idle at that level. */
-            if (r->pulses) OMNI_COUNT(r->diag.framing_errors);
+            if (r->pulses) OMNI_DIAG(r, framing_errors);
             r->pulses = 0;
             r->in_pulse = 0;
         } else {
@@ -132,7 +132,7 @@ bool omni_dshot_rx_edge(omni_dshot_rx_t* r, const omni_clock_t* c, const omni_ed
     if (!r->synced) return done;
     if (e->level == r->active) {
         if (r->pulses >= 16U || r->in_pulse) {
-            OMNI_COUNT(r->diag.framing_errors);      /* a seventeenth pulse: wait for the next gap */
+            OMNI_DIAG(r, framing_errors);      /* a seventeenth pulse: wait for the next gap */
             r->pulses = 0;
             r->in_pulse = 0;
             r->synced = 0;

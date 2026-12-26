@@ -61,7 +61,9 @@ typedef struct {
     uint8_t n;
     uint8_t synced;            /* an idle line has been seen: the next byte starts a frame */
     uint8_t damaged;
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_dsm_parser_t;
 
 void omni_dsm_reset(omni_dsm_parser_t* p);

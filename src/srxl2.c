@@ -139,7 +139,7 @@ static void resync(omni_srxl2_parser_t* p)
 {
     uint8_t i = 1;
     while (i < p->n && p->buf[i] != OMNI_SRXL2_ID) i++;
-    OMNI_COUNT(p->diag.resyncs);
+    OMNI_DIAG(p, resyncs);
     drop(p, i);
 }
 
@@ -150,14 +150,14 @@ uint8_t omni_srxl2_parse(omni_srxl2_parser_t* p, uint8_t byte, uint8_t flags)
         p->consumed = 0;
     }
     if (flags & (OMNI_RX_IDLE | OMNI_RX_OVERRUN | OMNI_RX_RESTART)) {
-        if (p->n && (flags & OMNI_RX_IDLE)) OMNI_COUNT(p->diag.framing_errors);
-        else if (p->n) OMNI_COUNT(p->diag.discontinuities);
-        if (flags & OMNI_RX_OVERRUN) OMNI_COUNT(p->diag.overruns);
+        if (p->n && (flags & OMNI_RX_IDLE)) OMNI_DIAG(p, framing_errors);
+        else if (p->n) OMNI_DIAG(p, discontinuities);
+        if (flags & OMNI_RX_OVERRUN) OMNI_DIAG(p, overruns);
         p->n = 0;
         p->damaged = 0;
     }
     if (p->n == 0U && byte != OMNI_SRXL2_ID) {
-        OMNI_COUNT(p->diag.resyncs);
+        OMNI_DIAG(p, resyncs);
         return 0;
     }
     if (flags & OMNI_RX_ERRORS) p->damaged = 1;
@@ -166,19 +166,19 @@ uint8_t omni_srxl2_parse(omni_srxl2_parser_t* p, uint8_t byte, uint8_t flags)
         if (p->n < 3U) return 0;
         const uint8_t len = p->buf[2];
         if (len < 5U || len > OMNI_SRXL2_MAX) {
-            OMNI_COUNT(p->diag.framing_errors);
+            OMNI_DIAG(p, framing_errors);
             p->damaged = 0;
             resync(p);
             continue;
         }
         if (p->n < len) return 0;
         if (!p->damaged && omni_srxl2_check(p->buf, len) == OMNI_OK) {
-            OMNI_COUNT(p->diag.frames);
+            OMNI_DIAG(p, frames);
             p->consumed = len;
             return len;
         }
-        if (p->damaged) OMNI_COUNT(p->diag.framing_errors);
-        else OMNI_COUNT(p->diag.checksum_errors);
+        if (p->damaged) OMNI_DIAG(p, framing_errors);
+        else OMNI_DIAG(p, checksum_errors);
         p->damaged = 0;
         resync(p);
     }

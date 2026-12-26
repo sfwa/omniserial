@@ -168,7 +168,9 @@ typedef struct {
     uint8_t have_last;
     uint8_t overflow;
     uint8_t scale;             /* 0 or 1: Standard 1x; 2..16: scaled profile */
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_fourpm_rx_t;
 
 void omni_fourpm_rx_reset(omni_fourpm_rx_t* r, uint8_t scale);

@@ -221,7 +221,7 @@ static void resync(omni_crsf_parser_t* p)
 {
     uint8_t i = 1;
     while (i < p->n && !sync_ok(p, p->buf[i])) i++;
-    OMNI_COUNT(p->diag.resyncs);
+    OMNI_DIAG(p, resyncs);
     drop(p, i);
 }
 
@@ -232,32 +232,32 @@ bool omni_crsf_parse(omni_crsf_parser_t* p, uint8_t byte, uint8_t flags, omni_cr
         p->consumed = 0;
     }
     if (flags & (OMNI_RX_ERRORS | OMNI_RX_OVERRUN | OMNI_RX_RESTART)) {
-        if (flags & OMNI_RX_OVERRUN) OMNI_COUNT(p->diag.overruns);
-        if (flags & OMNI_RX_ERRORS) OMNI_COUNT(p->diag.framing_errors);
-        else if (p->n) OMNI_COUNT(p->diag.discontinuities);
+        if (flags & OMNI_RX_OVERRUN) OMNI_DIAG(p, overruns);
+        if (flags & OMNI_RX_ERRORS) OMNI_DIAG(p, framing_errors);
+        else if (p->n) OMNI_DIAG(p, discontinuities);
         p->n = 0;
         if (flags & OMNI_RX_ERRORS) return false;     /* the byte itself is damaged */
     }
     if (p->n == 0U && !sync_ok(p, byte)) {
-        OMNI_COUNT(p->diag.resyncs);
+        OMNI_DIAG(p, resyncs);
         return false;
     }
     p->buf[p->n++] = byte;
     for (;;) {
         if (p->n < 2U) return false;
         if (p->buf[1] < 2U || p->buf[1] > OMNI_CRSF_MAX - 2U) {
-            OMNI_COUNT(p->diag.framing_errors);
+            OMNI_DIAG(p, framing_errors);
             resync(p);
             continue;
         }
         const uint8_t need = (uint8_t)(p->buf[1] + 2U);
         if (p->n < need) return false;
         if (omni_crsf_check(p->buf, need, out) == OMNI_OK) {
-            OMNI_COUNT(p->diag.frames);
+            OMNI_DIAG(p, frames);
             p->consumed = need;
             return true;
         }
-        OMNI_COUNT(p->diag.checksum_errors);
+        OMNI_DIAG(p, checksum_errors);
         resync(p);
     }
 }

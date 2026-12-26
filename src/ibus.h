@@ -71,7 +71,9 @@ typedef struct {
     uint8_t n;
     uint8_t consumed;
     uint8_t damaged;
+#if OMNI_DIAGNOSTICS
     omni_diag_t diag;
+#endif
 } omni_ibus_parser_t;
 
 enum { OMNI_IBUS_NONE = 0, OMNI_IBUS_RC = 1, OMNI_IBUS_POLL = 2, OMNI_IBUS_REPLY = 3, OMNI_IBUS_OTHER = 4 };

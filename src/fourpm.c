@@ -203,19 +203,19 @@ static bool finish(omni_fourpm_rx_t* r, const omni_clock_t* c, omni_fourpm_rx_fr
     } else if (n == OMNI_FOURPM_TELEM_EDGES) {
         n_bytes = OMNI_FOURPM_TELEM_SIZE;
     } else {
-        OMNI_COUNT(r->diag.framing_errors);
+        OMNI_DIAG(r, framing_errors);
         return false;
     }
     const uint8_t scale = r->scale ? r->scale : OMNI_FOURPM_SCALE_DEFAULT;
     omni_fourpm_timing_t t;
     if (omni_fourpm_timing(c->hz, scale, &t) != OMNI_OK) {
-        OMNI_COUNT(r->diag.framing_errors);
+        OMNI_DIAG(r, framing_errors);
         return false;
     }
     uint8_t raw[OMNI_FOURPM_MAX_BYTES];
     omni_zero(raw, sizeof(raw));
     if (decode_timestamps(r->ts, n, c, &t, raw, n_bytes) != OMNI_OK) {
-        OMNI_COUNT(r->diag.framing_errors);
+        OMNI_DIAG(r, framing_errors);
         return false;
     }
     omni_zero(out, sizeof(*out));
@@ -228,15 +228,15 @@ static bool finish(omni_fourpm_rx_t* r, const omni_clock_t* c, omni_fourpm_rx_fr
         out->kind = OMNI_FOURPM_KIND_TELEM;
         out->crc_ok = omni_fourpm_unpack_telem(raw, &out->telem) == OMNI_OK;
     }
-    if (out->crc_ok) OMNI_COUNT(r->diag.frames);
-    else OMNI_COUNT(r->diag.checksum_errors);
+    if (out->crc_ok) OMNI_DIAG(r, frames);
+    else OMNI_DIAG(r, checksum_errors);
     return true;
 }
 
 bool omni_fourpm_rx_edge(omni_fourpm_rx_t* r, const omni_clock_t* c, const omni_edge_t* e, omni_fourpm_rx_frame_t* out)
 {
     if (e->flags & OMNI_EDGE_DISCONTINUITY) {
-        if (r->count) OMNI_COUNT(r->diag.discontinuities);
+        if (r->count) OMNI_DIAG(r, discontinuities);
         r->count = 0;
         r->overflow = 0;
         r->synced = 0;
@@ -273,7 +273,7 @@ bool omni_fourpm_rx_edge(omni_fourpm_rx_t* r, const omni_clock_t* c, const omni_
     }
     if (!r->synced || r->overflow) return false;
     if (r->count >= OMNI_FOURPM_MAX_EDGES || e->level != (r->count & 1U)) {
-        OMNI_COUNT(r->diag.framing_errors);
+        OMNI_DIAG(r, framing_errors);
         r->count = 0;
         r->overflow = 1;
         return false;

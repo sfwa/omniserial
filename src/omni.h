@@ -156,5 +156,10 @@ typedef struct {
 } omni_diag_t;
 
 #define OMNI_COUNT(field) ((field) += (field) != 0xFFFFFFFFU)
+#if OMNI_DIAGNOSTICS
+#define OMNI_DIAG(r, field) OMNI_COUNT((r)->diag.field)
+#else
+#define OMNI_DIAG(r, field) ((void)(r))
+#endif
 
 #endif /* OMNI_H */
